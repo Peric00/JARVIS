@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jarvis-project-memory"
+version = "0.1.0"
+description = "Persistent project memory for a personal assistant powered by Hermes Agent"
+requires-python = ">=3.10"
+dependencies = ["tzdata>=2025.2; sys_platform == 'win32'"]
+
+[project.optional-dependencies]
+voice = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "httpx>=0.28,<1", "edge-tts>=7,<8", "faster-whisper>=1.1,<2", "av>=14,<19"]
+live = ["google-genai>=3.6.1,<4; python_version >= '3.11'"]
+
+push = ["pywebpush>=2.3,<3"]
+
+[tool.setuptools.packages.find]
+include = ["jarvis*"]
+
+[tool.setuptools.package-data]
+jarvis = ["personality_defaults.json"]

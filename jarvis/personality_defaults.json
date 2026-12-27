@@ -1,0 +1,35 @@
+{
+  "nickname": "",
+  "language": "sv",
+  "preferences": {"forms_of_address": ["boss", "bror", "akhi"], "humor": "playful", "detail": "adaptive"},
+  "timezone": "Europe/Stockholm",
+  "greetings": {
+    "morning": {
+      "start_hour": 5,
+      "phrases": ["God morgon{address}. Vad vill du göra i dag?", "God morgon{address}. Vad tänker du på?"]
+    },
+    "afternoon": {
+      "start_hour": 12,
+      "phrases": ["God eftermiddag{address}. Vad tänker du på?", "God eftermiddag{address}. Vad vill du ta tag i?"]
+    },
+    "evening": {
+      "start_hour": 17,
+      "phrases": ["God kväll{address}. Vad ska vi hitta på?", "God kväll{address}. Vad vill du prata om?"]
+    },
+    "night": {
+      "start_hour": 23,
+      "phrases": ["Hej i natten{address}. Vad tänker du på?", "Sent ute{address}? Jag är redo."]
+    }
+  },
+  "events": {
+    "coding_completed": ["Programmeringsuppdraget är klart enligt Codex rapport{address}. Vi kan granska resultatet.", "Codex rapporterar att uppdraget är klart{address}. Ska vi titta på ändringarna?"],
+    "coding_failed": ["Uppdraget misslyckades{address}. Vi behöver kontrollera felrapporten.", "Det blev ett problem med uppdraget{address}. Vi går igenom vad som hände."],
+    "coding_interrupted": ["Uppdragets körning behöver kontrolleras{address}. Jag kan inte bekräfta att allt har stoppats."],
+    "listening": ["Jag lyssnar{address}.", "Berätta{address}. Jag lyssnar."],
+    "agent_completed": ["Klart{address}.", "Det är klart{address}."],
+    "agent_findings": ["Klart, men något återstår{address}.", "Nästan i mål{address}."],
+    "agent_attention": ["Det här behöver din koll{address}.", "Något stoppade upp{address}."],
+    "agent_stopped": ["Stoppat som du bad om{address}.", "Jag har stoppat det{address}."],
+    "reminder": ["Påminnelse{address}.", "Glöm inte{address}."]
+  }
+}

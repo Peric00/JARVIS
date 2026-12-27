@@ -1,0 +1,36 @@
+// Activity labels for real tool calls reported by the local proxy. Nothing here is simulated:
+// a label is only shown between the proxy's "start" and "end" events for that tool.
+const toolLabels: Record<string, string> = {
+  aktuella_fakta: "Söker på webben",
+  hermes_forslag: "Förbereder en Hermes-uppgift",
+  fuel_biluppslag: "Hämtar FuelTracker-data",
+  fuel_statistik: "Hämtar FuelTracker-data",
+  fuel_registrera: "Sparar tankningen i FuelTracker",
+  fuel_aterstall: "Kontrollerar tankningen i FuelTracker",
+  kalender_las: "Kollar kalendern",
+  kalender_lagg_till: "Uppdaterar kalendern",
+  kalender_andra: "Uppdaterar kalendern",
+  kalender_ta_bort: "Uppdaterar kalendern",
+  minne_sok: "Söker i minnet",
+  minne_spara: "Sparar i minnet",
+  minne_lar: "Lägger på minnet",
+  minne_ratta: "Rättar minnet",
+  minne_glom: "Glömmer det du bad om",
+  projektfakta: "Läser projektminnet",
+  las_notiser: "Läser notiser",
+  forbered_codex: "Förbereder ett Codex-uppdrag",
+  forbered_agentflode: "Förbereder ett agentflöde",
+  codex_status: "Läser uppdragsstatus",
+  agentflode_status: "Läser uppdragsstatus",
+  bevaka_codex: "Bevakar uppdraget",
+  stoppa_agentuppdrag: "Stoppar agentens arbete",
+};
+
+export function toolLabel(tool: string, control?: boolean): string | null {
+  if (tool === "nexus") return control ? "Styr NEXUS" : "Kontrollerar NEXUS";
+  return toolLabels[tool] ?? null;
+}
+
+export function failedTool(status?: string): boolean {
+  return status === "fel" || status === "tidsgräns";
+}

@@ -1,0 +1,35 @@
+﻿<!doctype html>
+<html lang="sv">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <!-- One blue for the status bar, the manifest and the top of the page (--sky in styles.css): no seam behind the
+         clock. "default" on purpose: with "black-translucent" iOS 26.1 and later lays its own dark shade over the top of
+         the page, and no page can turn that off. iOS reads the style when the app is added to the home screen. -->
+    <meta name="theme-color" content="#12295f" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="JARVIS" />
+    <meta
+      name="description"
+      content="JARVIS — en gemensam visuell prototyp för röstupplevelsen på Windows och iPhone."
+    />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://127.0.0.1:*; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
+    />
+    <title>JARVIS</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
