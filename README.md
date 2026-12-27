@@ -1,60 +1,93 @@
-# JARVIS
+## Overview
 
-JARVIS is a Swedish-language voice assistant that connects conversations to software projects. It keeps track of decisions, manages versioned plans and lets the user follow coding tasks from a shared desktop and mobile interface.
+**JARVIS** is a Swedish voice assistant for managing software projects from a desktop or phone. You can ask it to run tests, follow a coding task and hear the result when the work finishes.
 
-The project explores a practical question: how can a voice assistant act on a request while keeping the user in control of what runs on their machine?
+A single React app handles both screen sizes. A Python backend manages voice sessions, checks permissions and keeps each project's history separate.
 
-<img src="docs/images/jarvis-studio.png" width="65%" alt="Desktop client"> <img src="docs/images/jarvis-mobile.png" width="25%" alt="Mobile client">
+## Screenshots
 
-*Browser prototypes in disconnected test mode. No live conversation is shown.*
+These screenshots show the running web app in Chrome with simulated API responses and fictional projects. No live calls, personal records or real agent jobs are shown.
 
-## From conversation to code
+**Voice controls on desktop and mobile**
 
-1. The React client captures speech and displays project context, approvals and results.
-2. The Python backend routes local commands and connects to Hermes and Gemini Live for conversational workflows.
-3. Project plans retain earlier revisions. Approving a plan and starting work are separate operations. An explicit development request can authorize routine work on an approved project.
-4. The task registry tracks execution and prevents overlapping work. Codex handles code changes. Claude Code is limited to read-only review and troubleshooting.
-5. Results appear on the relevant agent card. The voice client can announce an outcome and acknowledge it when playback starts.
+<img src="docs/images/desktop.png" width="72%" alt="Desktop voice screen with a start button and three agent indicators"> <img src="docs/images/mobile.png" width="22%" alt="Mobile voice screen with bottom navigation">
 
-## Architecture
+**Agent overview**
 
-| Component | Responsibility |
+Hermes, Codex and Claude Code each have a status card. The shared workflow below shows which step is active and which is waiting.
+
+![Agent cards and a two-step coding and review workflow](docs/images/agents.png)
+
+**Work log and task status**
+
+Filter the log by agent, project or status. The project view shows the next step, completed checks and pending reviews.
+
+<img src="docs/images/journal.png" width="49%" alt="Work log with task times and outcomes"> <img src="docs/images/project.png" width="49%" alt="Project timeline with a completed code change and a pending review">
+
+**Personal memory**
+
+Use the memory panel to review saved preferences and decisions, or turn off automatic saving.
+
+<img src="docs/images/memory.png" width="360" alt="Memory settings, search and sample entries grouped by category">
+
+## Features
+
+- **Voice conversations** — Speak in Swedish and hear results without interrupting an ongoing conversation.
+- **Agent workflows** — Hermes researches and plans, Codex edits code and Claude Code reviews it with read-only access.
+- **Project history** — Track decisions, progress and approved plan versions. Stop a running task or inspect its outcome.
+- **Personal memory** — Search, correct or delete entries independently of project records.
+- **Integrations** — Check device state through NEXUS and record fuel purchases through FuelTracker.
+
+## System Architecture
+
+The browser connects to FastAPI. The backend streams audio to Gemini Live and checks tool requests before calling agents or external services.
+
+```mermaid
+flowchart LR
+    UI["React web app · desktop and mobile"] <-->|HTTP and WebSocket| API["Python · FastAPI"]
+    API <-->|Audio and tool calls| Live["Gemini Live"]
+    API <-->|Read and write| DB[("SQLite · separate personal and project stores")]
+    API --> Tasks["Task registry and approval checks"]
+    API <-->|Runs API| Hermes["Hermes"]
+    Tasks -->|Code changes| Codex["Codex"]
+    Tasks -->|Read-only review| Claude["Claude Code"]
+    API <-->|Commands and device state| Nexus["NEXUS"]
+    API <-->|Fuel entries and receipts| Fuel["FuelTracker"]
+```
+
+[Explore the request flow and source files](docs/architecture.md)
+
+## Tech Stack
+
+| Area | Technologies |
 | --- | --- |
-| [React, TypeScript and Vite](frontend/src/) | Shared interface, microphone controls, audio playback and agent cards |
-| [Python voice service](jarvis/voice_server.py) | FastAPI routes, session state and access to server-side integrations |
-| [Project manager](jarvis/project_manager.py) | Project-specific context, progress, decisions and plans |
-| [Personal memory](jarvis/personal_memory.py) | Separate SQLite storage with search, editing and deletion |
-| [Agent workflows](jarvis/agent_workflow.py) | Coordination of bounded sequences of agent tasks |
-| [Verification](jarvis/verification.py) | Checks on proposed changes before a local commit |
+| Web client | React, TypeScript, Vite, WebGL |
+| Backend | Python, FastAPI, Uvicorn, HTTPX |
+| Voice | Gemini Live, faster-whisper, Edge TTS |
+| Storage and testing | SQLite, Python unittest |
 
-Two optional adapters demonstrate different integration patterns. [NEXUS](jarvis/nexus.py) sends device commands and checks state. [FuelTracker](jarvis/fueltracker.py) reuses operation identifiers for retries and validates write receipts. Both require separate services. The portfolio copy uses a reserved example address for NEXUS.
+[Third-party software and licenses](THIRD_PARTY.md)
 
-## Run locally
+## Getting Started
 
-Start with the project CLI. It works without a microphone or external accounts. Use Python 3.11 or later for Gemini Live (the core CLI supports 3.10+) in a fresh checkout. The commands below use PowerShell on Windows.
+Try the project CLI without a microphone or external accounts. Run these commands in PowerShell with Python 3.11 or later.
 
 ```powershell
+git clone https://github.com/Peric00/JARVIS.git
+cd JARVIS
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[voice,live,push]"
+.\.venv\Scripts\python.exe -m pip install -e .
 .\.venv\Scripts\python.exe -m jarvis create demo --name "Demo"
 .\.venv\Scripts\python.exe -m jarvis progress demo --text "Local setup complete"
 .\.venv\Scripts\python.exe -m jarvis show demo
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-For the browser client, install Node.js 22.12+ and npm, then run the following from the repository root.
+To explore the web client, install Node.js 22.12+ and npm. Run the following commands from the repository root.
 
 ```powershell
 cd frontend
 npm ci
-npm run build
 npm run dev
 ```
 
-Open the local address printed by Vite. The development server serves the interface only. Live conversations require the Python voice service and separately configured providers. See [.env.example](.env.example) for the Hermes connection settings. Keep credentials outside the checkout.
-
-## Scope and testing
-
-This source snapshot includes the Python application, web client and selected automated tests. The tests exercise local behavior with fixtures and mocks. They do not establish that a live provider, physical device or production server is available. The private deployment, Windows installer, user data and development history are excluded.
-
-See [Third-party software and assets](THIRD_PARTY.md) for dependency licenses and distribution scope.
+Open the local URL printed by Vite. Live calls and agent jobs require a configured backend and separate provider accounts. [See the setup and testing notes](docs/architecture.md#local-checks).
