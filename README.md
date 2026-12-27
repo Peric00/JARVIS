@@ -31,7 +31,7 @@ Two optional adapters demonstrate different integration patterns. [NEXUS](jarvis
 
 ## Run locally
 
-Start with the project CLI. It works without a microphone or external accounts. Use Python 3.10 or later in a fresh checkout. The commands below use PowerShell on Windows.
+Start with the project CLI. It works without a microphone or external accounts. Use Python 3.11 or later for Gemini Live (the core CLI supports 3.10+) in a fresh checkout. The commands below use PowerShell on Windows.
 
 ```powershell
 python -m venv .venv
@@ -56,3 +56,5 @@ Open the local address printed by Vite. The development server serves the interf
 ## Scope and testing
 
 This source snapshot includes the Python application, web client and selected automated tests. The tests exercise local behavior with fixtures and mocks. They do not establish that a live provider, physical device or production server is available. The private deployment, Windows installer, user data and development history are excluded.
+
+See [Third-party software and assets](THIRD_PARTY.md) for dependency licenses and distribution scope.
