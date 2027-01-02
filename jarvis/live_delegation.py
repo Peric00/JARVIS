@@ -7,7 +7,7 @@ import re
 from secrets import token_urlsafe
 
 from jarvis.codex_tasks import safe_text
-from jarvis.plain_text import without_code
+from jarvis.plain_text import split_sources, without_code
 
 RUN_TIMEOUT = 120
 # Research the user asked for runs in the background while the conversation goes on, so it may take longer.
@@ -66,8 +66,9 @@ class LiveDelegation:
                                 return {"status": "stopp_begärt"}
                             result = event.get("text")
                             if isinstance(result, str) and result.strip():
-                                clean = without_code(result)
-                                await self.send({"event": "router_result", "text": clean})
+                                clean, sources = split_sources(without_code(result))
+                                shown = {"event": "router_result", "text": clean}
+                                await self.send({**shown, "sources": sources} if sources else shown)
                                 await self.update("Hermes har lämnat ett slutsvar.")
                                 if safe_text(result) != result or re.search(r"AIza[\w-]{30,}", result):
                                     return {"status": "slutsvar", "fakta": "Slutsvaret visas enbart lokalt."}

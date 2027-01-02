@@ -13,6 +13,7 @@ OUTCOMES = {
     "agent": ("completed", "completed_with_findings", "attention", "stopped"),
     "codex": ("completed", "failed", "interrupted", "stopped"),
     "hermes": ("completed", "failed", "cancelled", "interrupted", "unknown"),
+    "sökning": ("completed",),  # An answer that was found after the call had ended (jarvis/web_research.py).
 }
 FRESH_APPROVAL_SECONDS = 120
 VISIBLE = "NOT EXISTS (SELECT 1 FROM notification_exclusions e WHERE e.id = notifications.id)"

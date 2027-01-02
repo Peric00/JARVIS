@@ -37,6 +37,6 @@ def query_id(query):
 
 def source_metadata(result):
     return [
-        (source.get("källdomän") or urlsplit(source["url"]).hostname, source["publicerad"], source["typ"])
+        (source.get("källdomän") or urlsplit(source["url"]).hostname, source.get("publicerad"), source.get("typ"))
         for source in result.get("kallor", [])
     ]

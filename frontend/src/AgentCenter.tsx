@@ -5,6 +5,7 @@ import AgentPanel, { StatusPill } from "./AgentPanel";
 import AgentOrb from "./AgentOrb";
 import More from "./More";
 import Icon from "./Icon";
+import { closeSheet } from "./afterPaint";
 import { api, jsonBody } from "./assistantApi";
 import { showPreview } from "./resultView";
 import {
@@ -297,7 +298,7 @@ function TaskSheet({ id, onClose, onChanged }: { id: string; onClose: () => void
             <h3 id="agent-sheet-title">{task ? `${task.arbete} i ${task.projektnamn}` : error ? "Kunde inte öppnas" : "Hämtar …"}</h3>
             {task && <StatusPill status={task.status} text={task.statustext + (task.stoppas ? " · stoppas" : "")} />}
           </div>
-          <button type="button" className="icon-button" aria-label="Stäng uppdraget" onClick={() => sheet.current?.close()}>
+          <button type="button" className="icon-button" aria-label="Stäng uppdraget" onClick={() => closeSheet(sheet.current)}>
             <Icon name="close" />
           </button>
         </header>

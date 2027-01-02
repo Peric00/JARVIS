@@ -1,7 +1,7 @@
 ﻿import { appleMobile, noticeRoute, noticeRouteText, windowsApp } from "./shell";
 import SiriShortcut from "./SiriShortcut";
 import MicrophoneHelp from "./MicrophoneHelp";
-import { useEffect, useRef, useState } from "react";
+import { startTransition, useEffect, useRef, useState } from "react";
 import ConversationPanel from "./ConversationPanel";
 import PreviewPane from "./PreviewPane";
 import { presentationStarted, useResultView } from "./resultView";
@@ -14,13 +14,18 @@ import AgentOrb from "./AgentOrb";
 import More from "./More";
 import { useAgents } from "./agents";
 import PromptText from "./PromptText";
-import Orb, { Waveform, type VoiceState } from "./Orb";
+import Orb, { type VoiceState } from "./Orb";
+import Waveform from "./Waveform";
 import useAssistant from "./useAssistant";
 import { api } from "./assistantApi";
 import { liveVoices, voiceStyles, type LiveVoice } from "./geminiLive";
 import { useUpdates } from "./updates";
 import CommandBar, { type Page } from "./CommandBar";
 import Motes from "./Motes";
+import { useCovered } from "./covered";
+import { afterPaint, closeSheet } from "./afterPaint";
+import StatusLine from "./StatusLine";
+import { describe, useSearch, useSteadyStatus } from "./status";
 
 function greetingUpdate(updates: number | null, latest?: { source: string; state: string }) {
   if (updates === null) return " Uppdragsstatus är inte tillgänglig.";
@@ -34,9 +39,11 @@ function greetingUpdate(updates: number | null, latest?: { source: string; state
 }
 
 export default function App() {
-  const assistant = useAssistant();
-  const view = useResultView();
   const [online, setOnline] = useState(navigator.onLine);
+  const [visible, setVisible] = useState(() => !document.hidden);
+  const { search, receive, cancel } = useSearch(online && visible);
+  const assistant = useAssistant(receive);
+  const view = useResultView();
   const [greeting, setGreeting] = useState("");
   const [autoVoice, setAutoVoice] = useState(() => {
     try { return localStorage.getItem("jarvis.autoVoice") !== "off"; }
@@ -46,11 +53,12 @@ export default function App() {
   // Opened from a notification: JARVIS reads that notice instead of a general greeting. The
   // address is cleaned right away, so remember how the page was opened.
   const noticeLaunch = useRef(new URLSearchParams(location.search).has("notice"));
-  const [visible, setVisible] = useState(() => !document.hidden);
   const wasHidden = useRef(false);
   const [page, setPage] = useState<Page>("home");
   const [agentMark, setAgentMark] = useState<AgentMark>();
   const agents = useAgents(online && visible, page === "agents");
+  const covered = useCovered();
+  const orbPaused = covered || page !== "home";
   const voiceLaunch = new URLSearchParams(location.search).get("start") === "voice";
 
   useEffect(() => {
@@ -92,26 +100,7 @@ export default function App() {
   const canUseMicrophone = online && (assistant.liveSelected
     ? assistant.liveStatus === "configured"
     : assistant.connected);
-  const visualState = assistant.error ? "error"
-      : assistant.interrupted ? "interrupted"
-        : realState === "idle" && !canUseMicrophone ? "disconnected"
-          : ["connecting", "permission"].includes(assistant.phase) ? "connecting" : realState;
   const canSendRecording = assistant.phase === "listening" && !assistant.liveSelected;
-  const phaseLabels = {
-    idle: assistant.blocked
-      ? "Kontrollera körning"
-      : canUseMicrophone
-        ? "Redo"
-        : "Ej ansluten",
-    connecting: "Ansluter",
-    permission: "Väntar på mikrofonbehörighet",
-    // Tool labels come from the proxy's real tool events. Outside Live, thinking means Hermes works.
-    listening: "Lyssnar · mikrofon på" + (assistant.toolActivity ? ` · ${assistant.toolActivity}` : ""),
-    transcribing: "Transkriberar",
-    thinking: assistant.toolActivity || (assistant.inLive ? "Tänker" : "Arbetar med Hermes"),
-    speaking: "Pratar",
-  };
-
   useEffect(() => {
     const onVisibility = () => {
       // Hiding the app ends the call (see useAssistant). Coming back may start a new one
@@ -183,12 +172,16 @@ export default function App() {
     if (settings) dialog.current?.showModal();
   }, [settings]);
 
-  const statusText = !online ? "Offline" : voiceLaunch && assistant.phase === "idle" && canUseMicrophone
-    ? (waiting ? "Tryck på Fortsätt samtal." : assistant.gestureRequired ? "Tryck på Starta samtal för att börja." : greeting || phaseLabels.idle)
-    : waiting && canUseMicrophone ? "Tryck på Fortsätt samtal."
-    : assistant.gestureRequired && assistant.phase === "idle"
-      ? "Tryck på Starta samtal för att börja."
-      : phaseLabels[assistant.phase];
+  // What needs an answer right now. The question scrolls if it is long; its buttons never do.
+  const asking = !!assistant.approval || !!assistant.liveReview;
+  const status = useSteadyStatus(describe({
+    online, available: canUseMicrophone, phase: assistant.phase, search, tool: assistant.toolActivity, webTool: assistant.webTool,
+    asking, blocked: assistant.blocked, inLive: assistant.inLive, agents: agents.stale ? null : agents.overview,
+    needsTap: !canUseMicrophone ? null : waiting ? "continue" : assistant.gestureRequired ? "start" : null,
+  }));
+  const visualState = assistant.error ? "error" : assistant.interrupted ? "interrupted"
+    : ({ offline: "disconnected", waiting: "idle", ready: "idle", connecting: "connecting", searching: "searching",
+      speaking: "speaking", thinking: "thinking", listening: "listening" } as const)[status.state];
   // The microphone is open during the whole Live call (so you can interrupt), and while recording locally.
   const microphoneOpen = assistant.inLive || assistant.phase === "listening";
   const startCall = () => {
@@ -218,14 +211,14 @@ export default function App() {
   const endControl = busy && (
     <button type="button" className="text-control voice-end" onClick={() => void assistant.end()}>Avsluta</button>
   );
-  // The status already says it while JARVIS listens; the badge covers every other moment of the call.
-  const microphoneBadge = microphoneOpen && !statusText.includes("mikrofon på") && (
-    <span className="mic-badge" role="img" aria-label="Mikrofonen är på">
-      <Icon name="mic" size={13} />Mikrofon på
-    </span>
+  // While JARVIS listens the word says it. In every other state a small microphone shows that you can talk.
+  const statusLine = (left: boolean, away: boolean) => (
+    <StatusLine status={status} search={search} level={assistant.level} still={reduced} paused={away} left={left}
+      microphone={microphoneOpen && !["connecting", "permission"].includes(assistant.phase) && status.state !== "listening"} />
   );
-  // What needs an answer or an explanation right now. The question scrolls if it is long; its buttons never do.
-  const asking = !!assistant.approval || !!assistant.liveReview;
+  const cancelControl = search && (
+    <button type="button" className="text-control voice-cancel" onClick={() => void cancel()}>Avbryt sökning</button>
+  );
   const problems = <>
     {assistant.error && (
       <p className="voice-error" role="alert">
@@ -282,8 +275,10 @@ export default function App() {
       data-shell={windowsApp ? "windows" : "web"}
       data-reduced-motion={reduced}
       data-voice-phase={assistant.phase}
+      data-status={status.state}
       data-preview={view.preview ? "open" : "closed"}
       data-page={page}
+      data-covered={covered}
       data-prompt={asking ? "open" : "closed"}
       data-talk={assistant.messages.length > 0}
     >
@@ -302,7 +297,7 @@ export default function App() {
             className="icon-button nav-item"
             data-nav="settings"
             aria-label="Öppna inställningar"
-            onClick={() => setSettings(true)}
+            onClick={() => afterPaint(() => setSettings(true))}
           >
             <Icon name="settings" />
             <span className="nav-label" aria-hidden="true">Inställningar</span>
@@ -317,14 +312,14 @@ export default function App() {
                 live
                 level={assistant.level}
                 reduced={reduced}
+                paused={orbPaused}
               />
-              <div className="voice-status" role="status">
-                <span className="status-dot" />
-                {statusText}
-              </div>
-              {microphoneBadge}
-              <Waveform state={realState} live level={assistant.level} />
-              {(voiceControl || endControl) && <div className="voice-actions">{voiceControl}{endControl}</div>}
+              {statusLine(false, orbPaused)}
+              {voiceLaunch && assistant.phase === "idle" && status.state === "ready" && greeting && <p className="voice-greeting">{greeting}</p>}
+              <Waveform state={realState} live level={assistant.level} reduced={reduced} paused={orbPaused} />
+              {(voiceControl || endControl || cancelControl) && (
+                <div className="voice-actions"><div>{voiceControl}{endControl}</div>{cancelControl}</div>
+              )}
               {assistant.toolProblem && (
                 <ul className="activity-lines" aria-live="polite" aria-label="Pågående aktivitet">
                   <li className="activity-alert">{assistant.toolProblem}</li>
@@ -336,10 +331,10 @@ export default function App() {
             )}
             <ConversationPanel notes={assistant.messages} />
             {page === "home" && <>{problems}{question}{progress}</>}
-            <AgentSummary overview={agents.overview} stale={agents.stale} onOpen={(agent) => {
+            <AgentSummary overview={agents.overview} stale={agents.stale} onOpen={(agent) => startTransition(() => {
               setAgentMark(agent && { agent, at: Date.now() });
               setPage("agents");
-            }} />
+            })} />
         </div>
         {page === "agents" && (
           <AgentCenter
@@ -351,13 +346,10 @@ export default function App() {
             mark={agentMark}
             voice={
               <div className="agent-voice" role="group" aria-label="JARVIS röstläge">
-                <div className="voice-status" role="status">
-                  <span className="status-dot" />
-                  {statusText}
-                </div>
-                {microphoneBadge}
+                {statusLine(true, covered)}
                 {voiceControl}
                 {endControl}
+                {cancelControl}
                 {problems}
                 {progress}
               </div>
@@ -379,7 +371,7 @@ export default function App() {
             <button
               className="icon-button"
               aria-label="Stäng inställningar"
-              onClick={() => dialog.current?.close()}
+              onClick={() => closeSheet(dialog.current)}
             >
               <Icon name="close" />
             </button>

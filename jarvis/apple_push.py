@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from jarvis.agent_outcome import headline
 from jarvis.codex_feedback import collect_codex_notifications
 
-AGENT_SOURCES = {"codex", "hermes", "agent"}
+AGENT_SOURCES = {"codex", "hermes", "agent", "sökning"}
 HOLD_SECONDS = 120  # In a running call JARVIS says the outcome himself. If he could not, it is pushed after this.
 
 

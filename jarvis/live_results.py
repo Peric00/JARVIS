@@ -14,6 +14,7 @@ from jarvis.agent_outcome import NAMES, SAY_THE_RESULT, is_test_run, spoken_resu
 from jarvis.codex_feedback import collect_codex_notifications
 from jarvis.live_trace import trace
 from jarvis.notifications import Notifications
+from jarvis.plain_text import split_sources
 
 LOG = logging.getLogger("jarvis.live_results")
 
@@ -104,12 +105,13 @@ class SpokenResults:
     def entry(self, notice):
         return {"id": notice["id"], "source": notice["source"], "state": notice["state"],
                 "finished": notice["created_at"], "text": spoken_result(self.tasks, notice),
+                "sources": split_sources(notice["result"] or "")[1] if notice["source"] == "sökning" else [],
                 "exact": is_test_run(self.tasks, notice)}
 
     def opened(self, identity):
         """The notice the user opened during the call, unless JARVIS has already told it."""
         notice = self.inbox.get(identity)
-        if not notice or notice.get("told_at") or notice["source"] not in NAMES.keys() | {"agent"}:
+        if not notice or notice.get("told_at") or notice["source"] not in NAMES.keys() | {"agent", "sökning"}:
             return None
         return self.entry(notice)
 
@@ -195,6 +197,8 @@ class ResultTeller:
         self.pace.ask()
         # Saved agent texts are now in the conversation: they can never start work or control a device.
         self.tools.returned_untrusted_data = self.tools.returned_private_data = True
+        self.tools.note_step("berättade något som hade blivit klart", "JARVIS berättar alltid färdiga uppdrag och sökningar")
+        self.tools.keep_sources([source for entry in entries for source in entry.get("sources", [])])
         trace("results_announced", session=self.tools.trace_id, count=len(entries))
         await asyncio.wait_for(self.session.send_realtime_input(
             text="Internt från JARVIS: ett uppdrag har fått ett nytt läge. " + results_prompt(entries)), 8)

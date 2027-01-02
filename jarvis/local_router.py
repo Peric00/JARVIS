@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from jarvis.codex_tasks import CodexTasks, safe_text
 from jarvis.codex_feedback import collect_codex_notifications, notice_for
+from jarvis.notifications import Notifications
 from jarvis.public_search import PublicSearch, public_snippet
 from jarvis.nexus import CONTROL_ACTIONS, READ_ACTIONS, NexusClient
 from jarvis.fueltracker import FuelTracker, READ_TOOLS as FUEL_READ_TOOLS, TOOLS as FUEL_TOOLS
@@ -24,6 +25,7 @@ from jarvis.agent_routing import (
 from jarvis.agent_workflow import STEP_NAMES, AgentWorkflows
 from jarvis.check_request import REPORT, forbids_changes, name_pattern, test_request, without_address
 from jarvis.plain_text import DETAILS, without_code
+from jarvis.web_research import MAX_QUESTION, ResearchDesk
 from jarvis.personal_tools import (
     DECLARATIONS as PERSONAL_DECLARATIONS, READ_TOOLS as PERSONAL_READ_TOOLS,
     TOOLS as PERSONAL_TOOLS, PersonalTools,
@@ -36,9 +38,9 @@ DIRECT = {
 }
 
 
-BACKGROUND_TOOLS = {"hermes_forslag", "forbered_codex", "bevaka_codex"}
-NOTICE_SOURCES = ("alla", "hermes", "codex", "agent", "kalender", "nexus", "dagsbrief")
-READ_TOOLS = ({"direktkommando", "projektfakta", "aktuella_fakta", "las_notiser", "codex_status", "agentflode_status"}
+BACKGROUND_TOOLS = {"hermes_forslag", "forbered_codex", "bevaka_codex", "leta_vidare"}
+NOTICE_SOURCES = ("alla", "hermes", "codex", "agent", "kalender", "nexus", "dagsbrief", "sökning")
+READ_TOOLS = ({"direktkommando", "projektfakta", "aktuella_fakta", "leta_vidare", "egna_steg", "las_notiser", "codex_status", "agentflode_status"}
               | FUEL_READ_TOOLS | PERSONAL_READ_TOOLS)
 
 
@@ -75,10 +77,18 @@ TOOLS = [
                 "För studiepass ange användarens minuter. Research är sparade uppgifter med obekräftade källor.",
                 {"fält": {"type": "STRING", "enum": ["lista", "status", "senaste", "beslut", "översikt", "research", "studiepass"]},
                  "projekt": STRING, "minuter": {"type": "INTEGER"}}, ["fält"]),
-    declaration("aktuella_fakta", "Sök skrivskyddat efter färska offentliga fakta: nyheter, matcher, "
-                "dagspriser, aktuella versioner och släppstatus. Fungerar även utan ämne, t.ex. 'nyheter idag'. "
+    declaration("aktuella_fakta", "Snabb sökning efter färska offentliga fakta: matcher, dagspriser, aktuella "
+                "versioner, släppstatus och nyheter som användaren ber om. Ger bara korta utdrag. "
                 "Behåll tidskravet och använd bara offentliga sökord. Ange källadress när användaren ger en offentlig artikel.",
                 {"sökfras": STRING, "källadress": STRING}, ["sökfras"]),
+    declaration("leta_vidare", "Letar i bakgrunden tills svaret är hittat: provar flera sökningar, öppnar sidor i en "
+                "webbläsare och följer länkar. Använd när aktuella_fakta inte gav hela svaret, och direkt för resultat, "
+                "tabeller, scheman, öppettider och annat som står på en viss sida. Skriv hela frågan med namn, plats och "
+                "datum utskrivna, bara offentliga uppgifter. Använd den igen för följdfrågor om samma sak: den minns sidorna. "
+                "Säg kort att du letar vidare; svaret kommer av sig självt.",
+                {"fråga": STRING}, ["fråga"]),
+    declaration("egna_steg", "Läs vad JARVIS faktiskt har gjort i samtalet. Använd alltid när användaren frågar varför "
+                "du sa eller gjorde något, eller var något kom ifrån.", {}, []),
     declaration("las_notiser", "Läs sparade notiser: Hermes, Codex, påminnelser, NEXUS och dagsbrief. Använd senaste "
                 "vid 'läs upp den', olästa vid 'vad har hänt', senaste_flera vid flera senaste och färdiga för avslutade uppdrag.",
                 {"källa": {"type": "STRING", "enum": list(NOTICE_SOURCES)},
@@ -514,7 +524,7 @@ def obstacle(error):
 
 class LocalRouter:
     def __init__(self, manager=None, tasks=None, hermes_status=None, nexus=None, search=None, fuel=None,
-                 personal=None):
+                 personal=None, desk=None):
         self.manager = manager or (tasks.manager if tasks else ProjectManager())
         self.tasks = tasks or CodexTasks(self.manager)
         self.hermes_status = hermes_status
@@ -523,6 +533,7 @@ class LocalRouter:
         self.search = search or PublicSearch()
         self.fuel = fuel or FuelTracker()
         self.personal = personal or PersonalTools()
+        self.desk = desk or ResearchDesk(Notifications(self.manager.data_dir))
         self.release = None
 
     def registered_projects(self):
@@ -795,14 +806,10 @@ class LocalRouter:
             if name == "aktuella_fakta" and matches(arguments, ("sökfras",), ("källadress",)):
                 query = short_text(arguments["sökfras"], 180)
                 address = short_text(arguments["källadress"], 500) if "källadress" in arguments else None
-                result = await self.search.search(query, address) if address else await self.search.search(query)
-                if result.get("kallor"):
-                    evidence = "\n".join(
-                        f"{item['titel']} · {item['publicerad'] or 'datum saknas'}\n{item['url']}"
-                        for item in result["kallor"]
-                    )
-                    await display({"event": "router_result", "text": "Källor från webbsökningen\n" + evidence})
-                return result
+                # The hits are shown behind the answer's own "Källor" button (see LiveTools), never as text in the call.
+                return await self.search.search(query, address) if address else await self.search.search(query)
+            if name == "leta_vidare" and matches(arguments, ("fråga",)):
+                return await self.desk.find(short_text(arguments["fråga"], MAX_QUESTION))
             if name == "las_notiser" and matches(arguments, ("urval",), ("källa",)):
                 source, scope = arguments.get("källa", "alla"), arguments["urval"]
                 if source not in NOTICE_SOURCES or scope not in ("senaste", "senaste_flera", "olästa", "färdiga"):

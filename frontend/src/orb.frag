@@ -5,6 +5,7 @@ precision highp float;
 uniform vec2 resolution;
 uniform vec4 motion;  // time, measured audio level (real, never simulated), activity, alert
 uniform vec4 mood;    // weights: listening, thinking, speaking, disconnected
+uniform float seek;   // weight: looking for something on the web
 
 const vec3 DEEP = vec3(0.012, 0.075, 0.270);
 const vec3 BLUE = vec3(0.13, 0.40, 1.00);
@@ -12,6 +13,7 @@ const vec3 CYAN = vec3(0.30, 0.84, 1.00);
 const vec3 ICE = vec3(0.84, 0.95, 1.00);
 const vec3 VIOLET = vec3(0.50, 0.34, 1.00);
 const vec3 MINT = vec3(0.24, 0.96, 0.86);
+const vec3 ROYAL = vec3(0.10, 0.26, 1.00);
 const vec3 CORAL = vec3(1.00, 0.36, 0.34);
 const float RADIUS = 0.56;
 
@@ -63,18 +65,22 @@ void main() {
   float speak = mood.z;
   float dim = mood.w;
 
-  // Blue and cyan at rest, mint when listening, violet when thinking, icy white when speaking.
+  // Blue and cyan at rest, mint when listening, violet when thinking, icy white when speaking,
+  // and deep royal blue around a white light when searching.
   vec3 core = mix(CYAN, ICE, 0.35);
   core = mix(core, MINT, listen * 0.65);
   core = mix(core, mix(VIOLET, ICE, 0.25), think * 0.75);
   core = mix(core, ICE, speak * 0.8);
+  core = mix(core, mix(ROYAL, ICE, 0.72), seek * 0.9);
   core = mix(core, CORAL, alert * 0.85);
   vec3 stream = mix(BLUE, CYAN, 0.45);
   stream = mix(stream, MINT, listen * 0.6);
   stream = mix(stream, VIOLET, think * 0.75);
   stream = mix(stream, CYAN, speak * 0.8);
+  stream = mix(stream, ROYAL, seek * 0.9);
   stream = mix(stream, CORAL, alert * 0.7);
   vec3 rim = mix(mix(BLUE, VIOLET, 0.35), CYAN, 0.3 + 0.4 * speak);
+  rim = mix(rim, mix(ROYAL, ICE, 0.25), seek * 0.7);
   rim = mix(rim, CORAL, alert * 0.6);
 
   float radius = RADIUS + level * 0.030 + 0.005 * sin(time * 0.9);
@@ -125,6 +131,13 @@ void main() {
     vec2 outer = ring(bent / beat, lean + 0.10, 2.2 - time * 0.19, 0.45, 0.008, 36.0, -time * (0.35 + think * 1.2));
     inside += mix(core, ICE, 0.35) * inner.x * 1.5 * (0.5 + 0.5 * activity);
     inside += stream * outer.x * 1.25 * (0.5 + 0.5 * activity);
+
+    // Searching: a soft beam from the heart, like a lighthouse in mist, and a fainter one opposite it. No edges: it is
+    // only light in the glass. It stands still when motion is reduced.
+    float along = cos(atan(bent.y, bent.x) + time * 2.1 - 2.2);
+    float beam = pow(0.5 + 0.5 * along, 26.0) + 0.30 * pow(0.5 - 0.5 * along, 40.0);
+    float mist = smoothstep(0.06, 0.34, r) * (1.0 - 0.55 * r);
+    inside += mix(mix(BLUE, CYAN, 0.4), ICE, 0.35 + 0.5 * beam) * beam * mist * seek * 0.85;
 
     vec3 body = mix(DEEP, vec3(0.130, 0.060, 0.400), smoothstep(0.5, -0.9, p.y - p.x * 0.35));
     color = body * (0.30 + 0.45 * z * z + 0.55 * pow(1.0 - z, 2.0)) + inside;

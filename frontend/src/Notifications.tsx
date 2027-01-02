@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { afterPaint, closeSheet } from "./afterPaint";
 import { api } from "./assistantApi";
 import Icon from "./Icon";
 import More from "./More";
 import PushSettings from "./PushSettings";
-import { withoutCode } from "./plainTalk";
+import Sources from "./Sources";
+import { splitSources, withoutCode } from "./plainTalk";
 import { presentNotice, readNotice, showPreview } from "./resultView";
 
 type Notice = {
@@ -107,14 +109,15 @@ const sources: Record<string, string> = {
   planering: "Planering",
   nexus: "NEXUS",
   dagsbrief: "Dagsbrief",
+  sökning: "Svar på din fråga",
 };
 
 // What a notice means for you, as a colour and a symbol. The words always say the same thing.
 const tones: Record<string, "good" | "bad" | "you" | "info"> = {
   completed: "good", online: "good", failed: "bad", brief: "info", closed: "info", stopped: "info", cancelled: "info",
 };
-const marks: Record<string, "calendar" | "home" | "sun" | "agents" | "codex" | "hermes" | "bell"> = {
-  kalender: "calendar", planering: "calendar", nexus: "home", dagsbrief: "sun", agent: "agents", codex: "codex", hermes: "hermes",
+const marks: Record<string, "calendar" | "home" | "sun" | "agents" | "codex" | "hermes" | "search" | "bell"> = {
+  kalender: "calendar", planering: "calendar", nexus: "home", dagsbrief: "sun", agent: "agents", codex: "codex", hermes: "hermes", sökning: "search",
 };
 
 function NoticeMark({ notice }: { notice: Notice }) {
@@ -138,7 +141,8 @@ export function noticeTime(created: string, now = new Date()) {
 
 // An agent's own words can hold code, diffs or logs. Everything else is written by JARVIS and shown as it is.
 const fromAgent = (source: string) => source === "agent" || source === "codex" || source === "hermes";
-const readable = (source: string, text: string) => fromAgent(source) ? withoutCode(text) : text;
+const readable = (source: string, text: string) =>
+  source === "sökning" ? splitSources(text).text : fromAgent(source) ? withoutCode(text) : text;
 
 // A saved result is shown as readable lines, never as raw JSON.
 function resultLines({ source, result }: Notice) {
@@ -377,12 +381,12 @@ export default function Notifications() {
         className="icon-button nav-item notice-button"
         data-nav="notices"
         aria-label={unread.length ? `Notiser, ${unread.length} olästa` : "Notiser"}
-        onClick={() => {
-          dialog.current?.showModal();
+        onClick={() => afterPaint(() => {
+          if (!dialog.current?.open) dialog.current?.showModal();
           setSelected(undefined);
           setError("");
           void refresh().catch(() => setError("Notiser kunde inte hämtas."));
-        }}
+        })}
       >
         <Icon name="bell" />
         <span className="nav-label" aria-hidden="true">Notiser</span>
@@ -391,7 +395,7 @@ export default function Notifications() {
       <dialog className="settings-dialog notification-dialog notices-dialog" data-nav="notices" ref={dialog} aria-label="Notiser">
         <div className="notification-heading">
           <h2>Notiser</h2>
-          <button className="icon-button" aria-label="Stäng notiser" onClick={() => dialog.current?.close()}>
+          <button className="icon-button" aria-label="Stäng notiser" onClick={() => closeSheet(dialog.current)}>
             <Icon name="close" />
           </button>
         </div>
@@ -422,6 +426,9 @@ export default function Notifications() {
               : selected.source === "dagsbrief" && typeof selected.result === "string"
                 ? <BriefDetail text={selected.result} />
                 : resultLines(selected).map((line, index) => <p key={index}>{withLinks(line)}</p>)}
+              {selected.source === "sökning" && typeof selected.result === "string" && (
+                <Sources items={splitSources(selected.result).sources} />
+              )}
           </section>
         ) : (
           <>

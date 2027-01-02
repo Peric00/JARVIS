@@ -26,7 +26,8 @@ class CalendarStoreTests(unittest.TestCase):
 
     def test_add_read_change_and_delete(self):
         item = self.store.add("påminnelse", "Ring mamma", "2026-12-01", "17:00", now=NOW)
-        spoken = public_item(item)
+        with patch("jarvis.calendar_store.now_local", return_value=NOW):  # The year is only said when it is another one.
+            spoken = public_item(item)
         self.assertEqual((spoken["när"], spoken["tid"]), ("tisdag 1 december klockan 17:00", "17:00"))
         start = datetime(2026, 12, 1, tzinfo=STOCKHOLM)
         self.assertEqual(len(self.store.between(start, datetime(2026, 12, 2, tzinfo=STOCKHOLM))), 1)

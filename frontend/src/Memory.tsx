@@ -1,4 +1,5 @@
 import { FormEvent, useRef, useState } from "react";
+import { afterPaint, closeSheet } from "./afterPaint";
 import { api, jsonBody } from "./assistantApi";
 import Icon from "./Icon";
 import More from "./More";
@@ -139,8 +140,8 @@ export default function Memory() {
         data-nav="memory"
         aria-label="Minne"
         title="Minne"
-        onClick={() => {
-          dialog.current?.showModal();
+        onClick={() => afterPaint(() => {
+          if (!dialog.current?.open) dialog.current?.showModal();
           setMessage("");
           setEditing(undefined);
           setConfirmForget(undefined);
@@ -149,7 +150,7 @@ export default function Memory() {
           setQuery("");
           setOutcome("");
           void Promise.all([load(""), loadSettings()]).catch(() => setMessage("Minnet kunde inte hämtas."));
-        }}
+        })}
       >
         <Icon name="spark" />
         <span className="nav-label" aria-hidden="true">Minne</span>
@@ -157,7 +158,7 @@ export default function Memory() {
       <dialog className="settings-dialog notification-dialog memory-dialog" data-nav="memory" ref={dialog} aria-label="Minne">
         <div className="notification-heading">
           <h2>Minne</h2>
-          <button className="icon-button" aria-label="Stäng minnet" onClick={() => dialog.current?.close()}>
+          <button className="icon-button" aria-label="Stäng minnet" onClick={() => closeSheet(dialog.current)}>
             <Icon name="close" />
           </button>
         </div>

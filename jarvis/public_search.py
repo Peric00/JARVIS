@@ -16,6 +16,7 @@ from jarvis.codex_tasks import safe_text
 from jarvis.live_trace import trace
 from jarvis.personality import timezone_info
 from jarvis.public_source import bounded_body, read_public_source
+from jarvis.web_search import search_web
 
 
 RELEASE = re.compile(r"\b(släppt\w*|release\w*|lanser\w*|utkom\w*|available|launch\w*)\b", re.I)
@@ -63,14 +64,6 @@ def rss_items(url, parameters):
     if "<!DOCTYPE" in text or "<!ENTITY" in text:
         raise ValueError("Unexpected XML declaration")
     return ET.fromstring(text).findall("./channel/item")
-
-
-def bing_rss(query):
-    parameters = {"q": query, "format": "rss", "cc": "SE", "setlang": "sv"}
-    return [
-        {"title": item.findtext("title"), "href": item.findtext("link"), "body": item.findtext("description")}
-        for item in rss_items("https://www.bing.com/search", parameters)[:8]
-    ]
 
 
 def publication(value):
@@ -129,6 +122,19 @@ def github_latest(repo):
         "href": item["html_url"], "published": item["published_at"], "publisher": "GitHub",
         "type": "release_api",
     }
+
+
+def open_news(query):
+    """True for a search that only asks for news in general: "nyheter idag", "senaste nytt"."""
+    return isinstance(query, str) and bool(NEWS.search(query)) and not news_keywords(query)
+
+
+def asks_for_news(words, question=""):
+    """True when the user's own words ask for news, or answer JARVIS' question about it."""
+    if NEWS.search(words) or re.search(r"\b(rubrik\w*|aktuellt|aktualitet\w*|det senaste)\b", words, re.I):
+        return True
+    offered = question.rstrip().endswith("?") and NEWS.search(question)
+    return bool(offered) and not re.search(r"\b(nej|nä|inte|inga|inget|strunta)\b", words, re.I)
 
 
 def news_keywords(query):
@@ -201,7 +207,7 @@ def sort_sources(query, sources, release):
 async def retrieve_safely(function, *arguments):
     started = monotonic()
     provider = "injected"
-    if function in (google_news, google_news_entries, swedish_news, github_latest, bing_rss, read_public_source):
+    if function in (google_news, google_news_entries, swedish_news, github_latest, search_web, read_public_source):
         provider = getattr(function, "__name__", provider)
     try:
         result = await asyncio.wait_for(asyncio.to_thread(function, *arguments), 4.5)
@@ -236,7 +242,7 @@ def format_source(item):
         parser = ArticleText()
         parser.feed(body[:8000])
         body = " ".join(parser.parts)
-    snippet = public_snippet(body, 460)
+    snippet = public_snippet(body, 900 if item.get("type") == "sökutdrag" else 460)
     if not title or not snippet:
         return None
     try:
@@ -342,10 +348,13 @@ class PublicSearch:
             keywords = " ".join(term for term in release_terms.split() if term.lower() not in STOP)
             dated_query = f"{keywords} now available release" if release else query
             news, web = await asyncio.gather(
-                retrieve_safely(google_news, dated_query), retrieve_safely(bing_rss, query),
+                retrieve_safely(google_news, dated_query), retrieve_safely(search_web, query),
             )
-            candidates = (news or []) + (web or [])
-            candidates = sort_sources(query, candidates, release)
+            if release or version:
+                candidates = sort_sources(query, (news or []) + (web or []), release)
+            else:
+                # The search service already has the best hit first.
+                candidates = (web or []) + sort_sources(query, news or [], False)
             if release and not any(item.get("release_confirmation") for item in candidates):
                 followup = await retrieve_safely(google_news, f'{keywords} "out now"')
                 candidates = sort_sources(query, candidates + (followup or []), True)

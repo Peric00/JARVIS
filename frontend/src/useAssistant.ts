@@ -1,9 +1,11 @@
-﻿import { useCallback, useEffect, useRef, useState } from "react";
+﻿import { AudioLevel } from "./audioLevel";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { SessionExpired, api, jsonBody, readTurn } from "./assistantApi";
 import { recordSpeech, SpeechPlayer, type Recording } from "./audio";
 import type { Note } from "./ConversationPanel";
 import { LiveCall, microphonePermission, type LiveVoice } from "./geminiLive";
-import { failedTool, toolLabel } from "./activity";
+import { failedTool, isWebSearch, toolLabel } from "./activity";
+import { splitSources } from "./plainTalk";
 
 export type Phase =
   | "idle"
@@ -38,11 +40,12 @@ function rememberEnded(ended: boolean) {
   } catch { /* This page still remembers it. */ }
 }
 
-export default function useAssistant() {
+export default function useAssistant(onSearch: (data: object) => void) {
   const [connected, setConnected] = useState(false);
   const [sttReady, setSttReady] = useState(false);
   const [phase, setPhase] = useState<Phase>("idle");
-  const [level, setLevel] = useState(0);
+  const level = useRef(new AudioLevel()).current;
+  const setLevel = level.set;
   const [messages, setMessages] = useState<Note[]>([]);
   const [error, setError] = useState("");
   const [gestureRequired, setGestureRequired] = useState(false);
@@ -70,6 +73,7 @@ export default function useAssistant() {
   const [liveJob, setLiveJob] = useState<string | null>(null);
   // Real tool calls reported by the proxy during Gemini Live; never simulated.
   const [toolActivity, setToolActivity] = useState("");
+  const [webTool, setWebTool] = useState(false);
   const [toolProblem, setToolProblem] = useState("");
   const activeTools = useRef(new Map<string, { count: number; label: string }>());
   const problemTimer = useRef<number | undefined>(undefined);
@@ -169,10 +173,10 @@ export default function useAssistant() {
     return session.current;
   }
 
-  // The answer JARVIS was giving really stopped in the middle: the user spoke, or the call ended or broke.
-  function cutOff() {
+  // The user spoke, or the call ended or broke. The answer is only marked when the call says that words were missing.
+  function endAnswer(cut: boolean) {
     const note = liveNotes.current.assistant;
-    if (note && !note.heard) updateMessage(note.id, note.text, true);
+    if (note && note.text.trim() && !note.heard && cut) updateMessage(note.id, note.text, true);
     delete liveNotes.current.assistant;
   }
 
@@ -211,13 +215,15 @@ export default function useAssistant() {
 
   // The live call is over: nothing from it may stay on screen as if it were still going on.
   function forgetCall() {
+    const cut = liveCall.current?.cut ?? false;
     liveCall.current = null;
     activeTools.current.clear();
     setToolActivity("");
+    setWebTool(false);
     setLiveReview(null);
     setLiveApproval(null);
     setLiveJob(null);
-    cutOff();
+    endAnswer(cut);
     liveNotes.current = {};
     busy.current = false;
     setPhase("idle");
@@ -305,7 +311,7 @@ export default function useAssistant() {
       if (finalText === null)
         throw new Error("Hermes gav ingen bekräftad slutstatus.");
       if (readAloudRef.current && finalText) {
-        await player.current.play(finalText, setLevel, () =>
+        await player.current.play(splitSources(finalText).text, setLevel, () =>
           setPhase("speaking"),
         );
       }
@@ -328,7 +334,7 @@ export default function useAssistant() {
         session.current = null;
         cause = new Error("Sessionen har löpt ut. Skicka frågan igen för att starta en ny.");
       }
-      if (finalText === null) updateMessage(answerId, draft, true);
+      if (finalText === null) updateMessage(answerId, draft, !!draft.trim());
       setError(errorText(cause));
       setApproval("");
       setPhase("idle");
@@ -387,10 +393,15 @@ export default function useAssistant() {
           setLiveStatusText(text);
           setLiveJob(id);
         },
-        result: (text) => {
+        result: (text, sources) => {
           const id = nextId.current++;
-          setMessages((previous) => [...previous, { id, role: "assistant", text }]);
+          setMessages((previous) => [...previous, { id, role: "assistant", text, sources }]);
         },
+        sources: (items) => setMessages((previous) => {
+          // They arrive when the answer is finished and belong to the latest thing JARVIS said.
+          const at = previous.map((message) => message.role).lastIndexOf("assistant");
+          return previous.map((message, index) => index === at ? { ...message, sources: items } : message);
+        }),
         activity: (tool, phase, status, control) => {
           const label = toolLabel(tool, control);
           if (!label) return;
@@ -401,6 +412,7 @@ export default function useAssistant() {
           else if (count <= 1) running.delete(tool);
           else running.set(tool, { count: count - 1, label });
           setToolActivity([...running.values()].at(-1)?.label ?? "");
+          setWebTool([...running.keys()].some(isWebSearch));
           if (phase === "end" && failedTool(status)) {
             setToolProblem(`${label} misslyckades eller svarade inte i tid.`);
             window.clearTimeout(problemTimer.current);
@@ -421,10 +433,11 @@ export default function useAssistant() {
           }
           if (finished) delete liveNotes.current[role];
         },
-        boundary: (interrupted) => {
+        search: onSearch,
+        boundary: (interrupted, cut) => {
           if (interrupted) {
             setInterrupted(true);
-            cutOff();
+            endAnswer(!!cut);
           }
           else {
             liveNotes.current = {};
@@ -553,6 +566,7 @@ export default function useAssistant() {
     liveStatusText,
     liveJob,
     toolActivity,
+    webTool,
     toolProblem,
     stopLiveJob: () => {
       if (liveJob) liveCall.current?.decide("cancel", liveJob, "deny");

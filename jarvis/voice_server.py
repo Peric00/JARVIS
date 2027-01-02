@@ -773,6 +773,16 @@ def create_app(client=None, speech=None, key=None, base_url=None, live=None, rou
     add_live_routes(app, live, hosts, origins, router, make_delegation, welcome=greeting, usage=usage,
                     client_check=policy.identity_allowed, results=results)
 
+    @app.get("/api/search")
+    async def search_status():
+        """What the long search on the web is doing: a fixed phrase for the step and times, never the question."""
+        return router.desk.status()
+
+    @app.post("/api/search/cancel")
+    async def cancel_search():
+        # Only stops reading public pages, so the authenticated interface may ask for it directly.
+        return {"cancelled": router.desk.cancel()}
+
     @app.get("/api/activity")
     async def activity():
         # Real task and workflow records only; no prompts, reports or AI calls.

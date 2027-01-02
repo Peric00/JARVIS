@@ -9,7 +9,7 @@ import re
 from .agent_workflow import AgentWorkflows
 from .check_outcome import check_outcome
 from .notice_text import tests_sentence
-from .plain_text import short_summary
+from .plain_text import short_summary, split_sources
 from .verification import PROJECT_SCOPE
 
 NAMES = {"codex": "Codex", "claude": "Claude Code", "hermes": "Hermes"}
@@ -50,6 +50,8 @@ def outcome_of(tasks, notice):
 
 def headline(tasks, notice, project=""):
     """For example "Claude Code är klar.". With a project: "Codex är klar med NEXUS.", only for the voice."""
+    if notice["source"] == "sökning":
+        return "JARVIS har letat klart."
     agents, meaning = outcome_of(tasks, notice)
     names = " och ".join(NAMES[agent] for agent in agents if agent in NAMES) or "Ett uppdrag"
     done = "är klara" if len(agents) > 1 else "är klar" if agents else "är klart"
@@ -112,6 +114,8 @@ def _summary(notice, project, result):
 def spoken_result(tasks, notice):
     """The facts JARVIS may use when he tells one outcome in a call. The most important comes first."""
     project, result = "", {}
+    if notice["source"] == "sökning":
+        return "JARVIS har letat klart efter det användaren frågade om. " + split_sources(notice["result"] or "")[0]
     try:
         if notice["project"]:
             project = tasks.manager.get_project(notice["project"])["name"]

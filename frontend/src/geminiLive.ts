@@ -1,3 +1,4 @@
+import type { Source } from "./plainTalk";
 import { ApiError, api, jsonBody } from "./assistantApi";
 import { Playback } from "./playback";
 
@@ -22,16 +23,19 @@ function voiceContext() {
     return new AudioContext({ latencyHint: "interactive" });
   }
 }
+type ServerSource = { titel: string; url: string };
 type Role = "user" | "assistant";
-type Phase = "listening" | "thinking" | "speaking";
+type Phase = "listening" | "thinking" | "speaking" | "connecting";
 type LiveEvent =
   | { event: "ready" | "interrupted" | "generation_complete" | "user_speech" }
   | { event: "reconnecting" | "resumed" }
+  | { event: "search"; running: boolean; step?: string; elapsed_ms?: number; quiet_ms?: number }
   | { event: "turn_complete"; tool_pending?: boolean }
   | { event: "error"; text: string }
   | { event: "hermes_review" | "hermes_approval"; id: string; text: string }
   | { event: "hermes_clear" }
-  | { event: "router_result"; text: string }
+  | { event: "router_result"; text: string; sources?: ServerSource[] }
+  | { event: "sources"; items: Source[] }
   | { event: "hermes_status"; text: string; id: string | null }
   | { event: "transcript"; role: Role; text: string; finished: boolean }
   | { event: "activity"; tool: string; phase: "start" | "end"; status?: string; control?: boolean };
@@ -42,7 +46,7 @@ type CallEvents = {
   starting?: (stage: "permission" | "connecting") => void;
   level: (level: number) => void;
   transcript: (role: Role, text: string, finished: boolean) => void;
-  boundary: (interrupted: boolean) => void;
+  boundary: (interrupted: boolean, cut?: boolean) => void;  // cut: words of the answer were never heard.
   // The whole answer has been made and played. Gemini may take a moment more to end the turn.
   heard?: () => void;
   closed: (error: string, gestureRequired?: boolean) => void;
@@ -52,8 +56,11 @@ type CallEvents = {
   review: (prompt: { id: string; text: string } | null) => void;
   approval: (prompt: { id: string; text: string } | null) => void;
   status: (text: string, id: string | null) => void;
-  result: (text: string) => void;
+  result: (text: string, sources: Source[]) => void;
+  // Where the latest answer comes from.
+  sources?: (items: Source[]) => void;
   activity?: (tool: string, phase: "start" | "end", status?: string, control?: boolean) => void;
+  search?: (status: object) => void;  // What the long search is doing right now.
 };
 
 const stall = "Gemini Live-anslutningen stängdes. Du kan starta om eller välja lokalt röstläge.";
@@ -68,6 +75,8 @@ const NO_WORDS_MS = 4000;
 const NO_ANSWER_MS = 20000;
 // iOS can mute the microphone or stop the sound for a moment. After this long it does not come back by itself.
 const INTERRUPTED_MS = 2500;
+// The end of the last word. Less than this is never missed.
+const UNHEARD_SECONDS = 0.4;
 // A call that is taken up again can meet the old one while the server closes it.
 const OLD_CALL_TRIES = 12;
 
@@ -156,6 +165,7 @@ export class LiveCall {
   private answerTimer?: number;
   private wordsHeard = false;
   private interruptedTimer?: number;
+  cut = false;  // Set when the call stops: words of the last answer were never heard.
   private opened: string[] = [];  // Notices opened during the call, for JARVIS to tell.
 
   constructor(private events: CallEvents) {
@@ -295,8 +305,9 @@ export class LiveCall {
     this.ready = false;
     this.redialing = true;
     this.reconnecting = true;
+    if (this.output.active || this.spokenInAnswer) this.events.boundary(true, this.unfinished());
     this.clearAudio();
-    this.changePhase("thinking");
+    this.changePhase("connecting");
     void this.redial(delay);
   }
 
@@ -515,7 +526,7 @@ export class LiveCall {
         this.timer = window.setTimeout(() => this.lost(socket), 45000);
       }
       this.lastVoice = this.speechStarted = this.interruptStarted = undefined;
-      if (!this.output.active) this.changePhase(this.reconnecting ? "thinking" : "listening");
+      if (!this.output.active) this.changePhase(this.reconnecting ? "connecting" : "listening");
       return;
     }
     if (event.event === "hermes_review") this.events.review(event);
@@ -525,12 +536,20 @@ export class LiveCall {
       this.events.review(null);
       this.events.approval(null);
     }
-    if (event.event === "router_result") this.events.result(event.text);
+    if (event.event === "router_result")
+      this.events.result(event.text, (event.sources ?? []).map(({ titel, url }) => ({ title: titel, url })));
+    if (event.event === "sources") this.events.sources?.(event.items);
+    if (event.event === "search") this.events.search?.(event);
     if (event.event === "activity") {
       this.events.activity?.(event.tool, event.phase, event.status, event.control);
       // A running tool may take its time; its answer should come soon after it.
       window.clearTimeout(this.answerTimer);
-      if (event.phase === "end") this.expectAnswer(NO_ANSWER_MS);
+      if (event.phase === "end") {
+        // The search is over and JARVIS is about to tell the answer: that is not listening.
+        if (event.tool === "leta_vidare" && event.status !== "avbruten" && !this.output.active && this.lastVoice === undefined && !this.reconnecting)
+          this.changePhase("thinking");
+        this.expectAnswer(NO_ANSWER_MS);
+      }
     }
     if (event.event === "user_speech" || event.event === "transcript" && event.role === "user") {
       this.wordsHeard = true;
@@ -549,12 +568,13 @@ export class LiveCall {
       recognizedSpeech = voiced && bargesIn(this.heardDuringAnswer, this.spokenInAnswer);
     }
     if (event.event === "interrupted" || recognizedSpeech) {
+      const cut = this.unfinished();
       if (this.output.active && this.socket?.readyState === WebSocket.OPEN)
         this.socket.send(JSON.stringify({ event: "audio_interrupted" }));
       this.clearAudio();
       if (this.interruptStarted !== undefined) measure("interruption", this.interruptStarted);
       this.interruptStarted = undefined;
-      this.events.boundary(true);
+      this.events.boundary(true, cut);
       this.heardDuringAnswer = this.spokenInAnswer = "";
       this.complete = false;
       this.ended = undefined;
@@ -591,7 +611,14 @@ export class LiveCall {
     this.voiceDuringAnswer = undefined;
     this.output.newResponse();
     this.generationComplete = false;
-    this.changePhase(this.reconnecting ? "thinking" : "listening");
+    this.changePhase(this.reconnecting ? "connecting" : "listening");
+  }
+
+  // Whether words of the answer are missing. All of it may be generated while much is still to be played, and a whole
+  // sentence before a tool call is not an answer that was cut off.
+  private unfinished() {
+    if (this.output.buffered > UNHEARD_SECONDS) return true;
+    return !!this.spokenInAnswer.trim() && !this.generationComplete && !/[.!?…]["”)]?\s*$/.test(this.spokenInAnswer);
   }
 
   private clearAudio() {
@@ -639,6 +666,7 @@ export class LiveCall {
     this.microphone?.port.close();
     this.microphone?.disconnect();
     this.stream?.getTracks().forEach((track) => track.stop());
+    this.cut = this.unfinished();
     this.clearAudio();
     this.output.dispose();
     this.socket?.close();

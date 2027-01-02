@@ -1,19 +1,21 @@
 import fragmentSource from "./orb.frag?raw";
 
-export type OrbState = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "interrupted" | "disconnected" | "error";
+export type OrbState = "idle" | "connecting" | "listening" | "thinking" | "searching" | "speaking" | "interrupted" | "disconnected" | "error";
 
 // Per state: animation speed, activity, alert, then the mood weights the shader blends between
-// (listening, thinking, speaking, disconnected). Every change is eased, so states melt into each other.
-const appearance: Record<OrbState, [number, number, number, number, number, number, number]> = {
-  idle: [0.34, 0.62, 0, 0, 0, 0, 0],
+// (listening, thinking, speaking, disconnected, searching). Every change is eased, so states melt into each other.
+const appearance: Record<OrbState, number[]> = {
+  idle: [0.34, 0.62, 0, 0, 0, 0, 0, 0],
   // Waking up: the rings sweep faster and the core brightens, between blue and violet.
-  connecting: [0.75, 0.82, 0, 0.3, 0.45, 0, 0],
-  listening: [0.5, 0.86, 0, 1, 0, 0, 0],
-  thinking: [0.95, 0.92, 0, 0, 1, 0, 0],
-  speaking: [0.62, 1, 0, 0, 0, 1, 0],
-  interrupted: [0.22, 0.78, 0.3, 0.6, 0, 0, 0],
-  disconnected: [0.12, 0.4, 0, 0, 0, 0, 1],
-  error: [0.14, 0.55, 1, 0, 0, 0, 0.4],
+  connecting: [0.75, 0.82, 0, 0.3, 0.45, 0, 0, 0],
+  listening: [0.5, 0.86, 0, 1, 0, 0, 0, 0],
+  thinking: [0.95, 0.92, 0, 0, 1, 0, 0, 0],
+  // Calm and deep blue, with one beam of light that goes slowly around inside the glass.
+  searching: [0.46, 0.84, 0, 0, 0, 0, 0, 1],
+  speaking: [0.62, 1, 0, 0, 0, 1, 0, 0],
+  interrupted: [0.22, 0.78, 0.3, 0.6, 0, 0, 0, 0],
+  disconnected: [0.12, 0.4, 0, 0, 0, 0, 1, 0],
+  error: [0.14, 0.55, 1, 0, 0, 0, 0.4, 0],
 };
 
 function compile(gl: WebGLRenderingContext, type: number, source: string) {
@@ -29,7 +31,7 @@ function compile(gl: WebGLRenderingContext, type: number, source: string) {
 
 export function mountOrb(
   canvas: HTMLCanvasElement,
-  read: () => { state: OrbState; level: number; reduced: boolean },
+  read: () => { state: OrbState; level: number; reduced: boolean; paused: boolean },
 ) {
   const gl = canvas.getContext("webgl", {
     antialias: false,
@@ -73,9 +75,11 @@ export function mountOrb(
   const resolution = gl.getUniformLocation(program, "resolution");
   const motion = gl.getUniformLocation(program, "motion");
   const moodLocation = gl.getUniformLocation(program, "mood");
+  const seekLocation = gl.getUniformLocation(program, "seek");
 
   const systemMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   let frame = 0;
+  let wait = 0;
   let lastFrame = 0;
   let time = 0;
   let level = 0;
@@ -87,8 +91,15 @@ export function mountOrb(
   let lost = false;
   let dirty = true;
 
+  // Asks for the next frame only when it is time to draw. Every frame asked for makes the browser go through all
+  // animations on the page, also when the orb then skips it.
+  function later(interval: number) {
+    window.clearTimeout(wait);
+    wait = window.setTimeout(schedule, Math.max(0, interval - 14));
+  }
+
   function schedule() {
-    if (!frame && !document.hidden && visible && !lost)
+    if (!frame && !document.hidden && visible && !lost && !read().paused)
       frame = requestAnimationFrame(draw);
   }
 
@@ -119,10 +130,11 @@ export function mountOrb(
     gl!.uniform2f(resolution, size, size);
     gl!.uniform4f(motion, time, level, activity, alert);
     gl!.uniform4f(moodLocation, mood[0], mood[1], mood[2], mood[3]);
+    gl!.uniform1f(seekLocation, mood[4]);
     gl!.drawArrays(gl!.TRIANGLES, 0, 3);
     canvas.dataset.ready = "true";
     dirty = false;
-    if (!still) schedule();
+    if (!still) later(interval);
   }
 
   function update() {
@@ -130,6 +142,7 @@ export function mountOrb(
     schedule();
   }
   function pause() {
+    window.clearTimeout(wait);
     cancelAnimationFrame(frame);
     frame = 0;
     lastFrame = 0;
@@ -147,6 +160,8 @@ export function mountOrb(
 
   const resize = new ResizeObserver(([entry]) => {
     const width = entry.contentRect.width;
+    // Hidden with its page: keep the drawing surface. It used to shrink to one pixel and be built again at every switch.
+    if (!width) return;
     // Sharp enough for the glass and the motes, but bounded so phones and the Windows panel stay cool.
     size = Math.max(1, Math.round(Math.min(width * Math.min(devicePixelRatio, 1.5), width < 380 ? 460 : 640)));
     update();

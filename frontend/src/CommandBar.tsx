@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { startTransition, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import Icon from "./Icon";
 
 export type Page = "home" | "agents";
@@ -22,17 +22,25 @@ export default function CommandBar({ page, onPage, children }: {
   children: ReactNode;
 }) {
   const [dialog, setDialog] = useState<string>();
+  // The tapped item lights up at once. The page or the sheet it opens is built right after that.
+  const [pressed, setPressed] = useState<string>();
 
   useEffect(() => {
     // Dialogs open and close inside their own components; watching their "open" attribute is cheap
     // and needs no changes to how they work.
-    const watch = new MutationObserver(() => setDialog(openDialog()));
+    const watch = new MutationObserver(() => {
+      const opened = openDialog();
+      setDialog(opened);
+      if (opened) setPressed(undefined);
+    });
     watch.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open"] });
     setDialog(openDialog());
     return () => watch.disconnect();
   }, []);
 
-  const active = dialog ?? page;
+  useEffect(() => setPressed(undefined), [page]);
+
+  const active = pressed ?? dialog ?? page;
   const item = (target: Page, icon: "orb" | "agents", label: string, name: string) => (
     <button
       type="button"
@@ -40,7 +48,7 @@ export default function CommandBar({ page, onPage, children }: {
       data-nav={target}
       aria-label={label}
       aria-current={active === target ? "page" : undefined}
-      onClick={() => { closeDialogs(); onPage(target); }}
+      onClick={() => { closeDialogs(); startTransition(() => onPage(target)); }}
     >
       <Icon name={icon} />
       <span className="nav-label" aria-hidden="true">{name}</span>
@@ -49,8 +57,9 @@ export default function CommandBar({ page, onPage, children }: {
 
   return (
     <nav className="command-bar" aria-label="Huvudmeny" data-active={active}
-      style={{ "--active": Math.max(0, ORDER.indexOf(active)) } as CSSProperties}>
-      <span className="command-light" aria-hidden="true" />
+      onClickCapture={(event) => setPressed((event.target as Element).closest<HTMLElement>("button.nav-item")?.dataset.nav)}>
+      <span className="command-light" aria-hidden="true"
+        style={{ "--active": Math.max(0, ORDER.indexOf(active)) } as CSSProperties} />
       {item("home", "orb", "JARVIS röstvy", "JARVIS")}
       {item("agents", "agents", "AI-agenter", "AI-agenter")}
       {children}

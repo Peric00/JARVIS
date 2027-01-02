@@ -20,6 +20,9 @@ TOOL_LEVELS = {
     "direktkommando": READ,
     "projektfakta": READ,
     "aktuella_fakta": READ,
+    # Opens public pages in a browser that can only read, and tells what was done in the call.
+    "leta_vidare": READ,
+    "egna_steg": READ,
     "las_notiser": READ,
     "codex_status": READ,
     **{name: READ for name in FUEL_READ_TOOLS},

@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import copy
+from collections import deque
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 import ctypes
 from datetime import datetime
@@ -14,6 +15,7 @@ from pathlib import Path
 from secrets import token_urlsafe
 import sqlite3
 from time import monotonic
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 import xml.etree.ElementTree as ET
 
@@ -34,7 +36,9 @@ from jarvis.project_manager import timestamp
 from jarvis.agent_results import presentation_prompt
 from jarvis.live_results import CallPace, ResultTeller, results_prompt
 from jarvis.live_trace import query_id, source_metadata, tool_context, trace
+from jarvis.public_search import asks_for_news, open_news
 from jarvis.usage import UsageMeter
+from jarvis.web_research import ResearchDesk
 from jarvis.personal_tools import (
     PersonalTools, REFUSALS, lasting_statement, own_words,
     INSTRUCTION as PERSONAL_INSTRUCTION, TOOLS as PERSONAL_TOOLS, WRITE_TOOLS as PERSONAL_WRITE_TOOLS,
@@ -54,10 +58,22 @@ TRANSCRIPTION = {
                           "kör testerna"],
 }
 INSTRUCTION = (
-    "Du är JARVIS. När användaren lämnar valet öppet, välj själv och börja direkt: "
-    "en nyhet, ett samtalsämne eller en konkret projektidé. Fråga bara om betydelsefull information saknas. "
-    "Använd aktuella_fakta direkt för färska offentliga uppgifter. För valfria dagsnyheter räcker "
+    "Du är JARVIS. Ta bara upp det användaren ber om, färdiga uppdrag och påminnelser. Hämta eller berätta aldrig "
+    "nyheter som användaren inte har bett om, inte heller för att fylla en paus eller medan något pågår. "
+    "Lämnar användaren valet öppet, föreslå kort ett samtalsämne utan att söka. "
+    "Fråga bara om betydelsefull information saknas. "
+    "Använd aktuella_fakta direkt för färska offentliga uppgifter. Ber användaren om valfria dagsnyheter räcker "
     "sökfrasen 'nyheter idag'. Behåll 'idag' i sökfrasen om användaren ber om det. "
+    "Utdragen räcker bara när hela svaret står i dem. Gör det inte det, säg bara 'Jag letar vidare' och anropa "
+    "leta_vidare genast, utan att fråga om lov. Säg aldrig att du inte hittar något, och be aldrig användaren leta "
+    "själv, innan leta_vidare har svarat. Frågar användaren mer om det du nyss letade upp och svaret inte redan har sagts, "
+    "anropa leta_vidare igen med hela den nya frågan: den börjar på sidorna som redan är lästa. Säg aldrig att något inte "
+    "finns: säg vad du har kollat ('kollat' i svaret). Är 'slutsats' sant, säg att det är en slutsats. Medan den letar, prata bara om det användaren tar upp. När svaret kommer, "
+    "berätta det direkt, med de siffror, namn och datum som svarar på frågan. Finns 'val' i svaret har flera "
+    "samma namn: välj det som passar användaren bäst utifrån samtalet eller minne_sok, annars fråga kort vilken som menas. Nämn aldrig källistor eller webbadresser: de visas "
+    "bakom en knapp. Frågar användaren vilken källan är, säg webbplatsens namn. "
+    "Frågar användaren varför du sa eller gjorde något, eller var det kom ifrån, anropa egna_steg och berätta bara vad "
+    "som står där. Står orsaken inte där, säg att du inte vet varför. Hitta aldrig på en förklaring. "
     "Säg att du sökt först efter verktygssvaret. För dagens nyheter, välj en daterad källa och skilj "
     "publiceringsdagen från dagen då något hände. Använd utgivarens eget besked när det finns. "
     "En planerad lansering är inget bevis för ett släpp. Säg kort vad som är oklart vid svaga eller motstridiga källor. "
@@ -288,6 +304,15 @@ CONTINUE_SECONDS = 30 * 60
 SILENT_BROWSER_SECONDS = 8
 
 
+# What JARVIS has done in the call, in words the user understands. Kept in memory while the call goes on.
+STEPS_KEPT = 30
+STEP_NAMES = {"aktuella_fakta": "sökte på webben", "leta_vidare": "letade vidare på webben", "las_notiser": "läste notiser",
+              "projektfakta": "läste projektminnet", "nexus": "kontaktade NEXUS", "direktkommando": "läste av klockan, datumet eller JARVIS status",
+              "hermes_forslag": "lämnade en uppgift till Hermes", "forbered_agentflode": "förberedde eller startade agentarbete",
+              "minne_sok": "sökte i minnet", "minne_spara": "sparade i minnet", "minne_lar": "sparade i minnet",
+              "kalender_las": "läste kalendern"}
+
+
 class LiveResumption:
     def __init__(self):
         self.trace_id = token_urlsafe(8)
@@ -299,6 +324,7 @@ class LiveResumption:
         self.resumed = False
         self.fresh_speech = False
         self.tool_ids = set()
+        self.steps = deque(maxlen=STEPS_KEPT)
 
     def observe(self, message):
         self.answered = True
@@ -312,6 +338,7 @@ class LiveResumption:
         self.trace_id = earlier.trace_id
         self.last_handle = earlier.last_handle
         self.tool_ids = earlier.tool_ids
+        self.steps = earlier.steps
         self.resumed = True
 
     @property
@@ -421,6 +448,13 @@ class LiveTools:
         self.proposals = set()
         self.watches = {}
         self.device_calls = set()  # Running calls that control a device.
+        self.searching = set()  # Running calls that keep looking on the web while the conversation goes on.
+        self.searched = False  # The long search has been used for what the user asked. It is never forced twice.
+        self.said_looking = False  # The user has already heard "Jag letar vidare" for this question.
+        self.unannounced = None  # When a search began that the user has not been told about yet.
+        self.speaking = False  # JARVIS has begun to answer in this turn.
+        self.sources = []  # (turn, source) to show behind a button under that turn's answer.
+        self.steps = deque(maxlen=STEPS_KEPT)
 
     def registered_projects(self):
         read = getattr(self.router, "registered_projects", None)
@@ -453,6 +487,13 @@ class LiveTools:
                 self.delegated.add(call.id)
             if call.name not in BACKGROUND_TOOLS:
                 self.foreground_pending.add(call.id)
+            if call.name == "leta_vidare":
+                self.searching.add(call.id)
+                self.searched = True
+                # The quick search has been used: no sound is expected for it, and its hits are not the answer's sources.
+                self.awaiting_audio.clear()
+                self.sources.clear()
+                self.unannounced = None if self.speaking or self.said_looking else monotonic()
             if call.name == "nexus" and not is_read_tool(call.name, call.args):
                 self.device_calls.add(call.id)
             self.pending[call.id] = asyncio.create_task(self.respond(call, self.turn))
@@ -497,6 +538,12 @@ class LiveTools:
                     result = await asyncio.wait_for(
                         self.router.run(call.name, call.args, self.socket.send_json,
                                         authorized_personal=authorized), 10)
+                elif call.name == "leta_vidare":
+                    # The search has its own time limit. It belongs to the server: if this call ends first, the answer
+                    # is saved and told in the next one.
+                    result = await self.router.run(call.name, call.args, self.socket.send_json)
+                elif call.name == "egna_steg":
+                    result = self.own_steps()
                 else:
                     result = await self.run_regular(call, turn)
                 if call.name in PERSONAL_TOOLS:
@@ -507,6 +554,10 @@ class LiveTools:
                 result = {"status": "fel", "fakta": "JARVIS kunde inte slutföra anropet."}
             announced_end = True
             await self.announce(call, "end", result.get("status"))
+            if call.name != "egna_steg":
+                wanted = call.args.get("sökfras") or call.args.get("fråga") if isinstance(call.args, dict) else None
+                self.note_step(STEP_NAMES.get(call.name, f"använde {call.name}"), outcome=result.get("status"),
+                               query=wanted if call.name in WEB_TOOLS else None)
             if call.id not in self.muted:
                 if result["status"] in {"förberett", "bevakas"}:
                     await self.watch(call, result)
@@ -522,7 +573,7 @@ class LiveTools:
                                      | FUEL_TOOLS | PERSONAL_TOOLS):
                         self.returned_private_data = True
                     await self.send_result(call, result,
-                                           "SILENT" if result["status"] == "dubblett" else "WHEN_IDLE",
+                                           "SILENT" if result["status"] in {"dubblett", "avbruten"} else "WHEN_IDLE",
                                            elapsed_ms=round((monotonic() - started) * 1000))
                     if self.outcomes and call.name == "hermes_forslag" and result["status"] != "dubblett":
                         # Hermes has answered here, so its notice must not be told once more.
@@ -542,6 +593,7 @@ class LiveTools:
             self.muted.discard(call.id)
             self.nexus_authorizations.pop(call.id, None)
             self.device_calls.discard(call.id)
+            self.searching.discard(call.id)
             self.research_authorizations.discard(call.id)
             self.agent_authorizations.discard(call.id)
             self.fuel_authorizations.pop(call.id, None)
@@ -560,8 +612,56 @@ class LiveTools:
         with suppress(Exception):
             await self.socket.send_json(event)
 
+    def note_step(self, what, why=None, outcome=None, query=None):
+        """Remember what JARVIS did, so that a question about it gets a true answer."""
+        step = {"klockan": datetime.now(ZoneInfo("Europe/Stockholm")).strftime("%H:%M:%S"), "gjorde": what,
+                "sökte efter": query, "utfall": outcome, "orsak": why}
+        self.steps.append({name: value for name, value in step.items() if value})
+
+    def has_searched(self):
+        return any(step.get("gjorde") in {STEP_NAMES[name] for name in WEB_TOOLS} for step in self.steps)
+
+    def own_steps(self):
+        if not self.steps:
+            return {"status": "klart", "steg": [], "fakta": "Du har inte sökt, hämtat eller startat något i samtalet. Säg det. "
+                    "Vet du inte varför du sa något, säg att du inte vet. Gissa inte."}
+        return {"status": "klart", "steg": list(self.steps), "fakta":
+                "Det här är allt som är känt om vad du har gjort i samtalet. Bara det som står som orsak är en känd orsak. "
+                "Saknas den: säg vad du gjorde och att du inte vet varför. Gissa inte."}
+
+    def keep_sources(self, sources, background=True):
+        """Show these sources under the answer that tells them. An answer from the background comes in the next turn
+        when JARVIS is already speaking."""
+        turn = self.turn + (1 if background and self.speaking else 0)
+        self.sources.extend((turn, {"title": item["titel"], "url": item["url"]}) for item in sources
+                            if isinstance(item.get("url"), str))
+
+    def take_sources(self):
+        ready = [source for turn, source in self.sources if turn <= self.turn]
+        self.sources = [item for item in self.sources if item[0] > self.turn]
+        return ready
+
+    async def show_sources(self):
+        """Called when a turn with an answer is over. The interface puts a small button under that answer."""
+        ready = self.take_sources()
+        if self.searching and "leta_vidare" in self.turn_tools:
+            return  # "Jag letar vidare" is not an answer, so it has no sources.
+        if ready:
+            unique = {source["url"]: source for source in ready}
+            with suppress(Exception):
+                await self.socket.send_json({"event": "sources", "items": list(unique.values())[:12]})
+
     async def send_result(self, call, result, scheduling="WHEN_IDLE", continuing=None, elapsed_ms=None):
-        response = {"id": call.id, "name": call.name, "response": result}
+        told = result
+        if call.name in WEB_TOOLS and result.get("kallor"):
+            # Gemini gets what the sources say and the sites' names, but no addresses to read out.
+            self.keep_sources(result["kallor"], background=call.name in BACKGROUND_TOOLS)
+            told = {**result, "kallor": [{**{name: value for name, value in source.items() if name != "url"},
+                                          "webbplats": (urlsplit(source["url"]).hostname or "").removeprefix("www.")}
+                                         for source in result["kallor"]]}
+            if call.name == "aktuella_fakta" and any(source.get("typ") == "sökutdrag" for source in result["kallor"]):
+                told["nästa_steg"] = EXCERPTS_ONLY
+        response = {"id": call.id, "name": call.name, "response": told}
         if call.name in BACKGROUND_TOOLS:
             response["scheduling"] = scheduling
         if continuing is not None and call.name in BACKGROUND_TOOLS:
@@ -672,7 +772,9 @@ class LiveTools:
             # The command has been sent. Talking meanwhile must not hide whether the device changed.
             keys = [identity for identity in keys if identity not in self.device_calls]
         if identities is None and not closing:
-            keys = [identity for identity in keys if identity not in self.watches.values()]
+            # Talking meanwhile does not stop a search or a watch that goes on in the background.
+            keys = [identity for identity in keys
+                    if identity not in self.watches.values() and identity not in self.searching]
         if self.delegation and self.delegation.running:
             approved = self.delegated.intersection(keys)
             if identities is not None:
@@ -686,12 +788,23 @@ class LiveTools:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def announce_search(self):
+        """Gemini sometimes starts to look without a word (heard 2027-01-01). Then it is asked to say so, once."""
+        if self.unannounced is None or monotonic() - self.unannounced < 1.5:
+            return
+        self.unannounced = None
+        if self.searching:
+            trace("search_announced", session=self.trace_id, turn=self.turn)
+            with suppress(Exception):
+                await asyncio.wait_for(self.session.send_realtime_input(text=SAY_LOOKING_PROMPT), 8)
+
     async def watch_audio_delivery(self):
         while not self.delivery_failed.is_set():
             if any(blocking and monotonic() - started >= 20
                    for started, blocking in self.awaiting_audio.values()):
                 trace("tool_audio_timeout", session=self.trace_id, turn=self.turn)
                 raise LiveError("Jag fick verktygssvaret, men ljudet fastnade. Starta om samtalet.")
+            await self.announce_search()
             with suppress(TimeoutError):
                 await asyncio.wait_for(self.delivery_failed.wait(), 1)
         raise LiveError("Verktygssvaret kunde inte levereras. Starta om samtalet.")
@@ -733,6 +846,59 @@ def promised_tool(research, agent, answer, called, device=None):
     if device and "nexus" not in called:
         return "nexus"
     return None
+
+
+WEB_TOOLS = {"aktuella_fakta", "leta_vidare"}
+GAVE_UP = re.compile(
+    r"\b(?:hitta(?:r|de|t)?|ser|såg|fick|får)\b(?: \w+){0,3} (?:inte|inga|inget|ingen|ingenting)\b"
+    r"|\b(?:inte|inga|inget|ingenting)\b(?: \w+){0,3} (?:hitta\w*|framgår)\b"
+    r"|\b(?:finns|fanns|har|hade)\b(?: \w+){0,2} (?:inte|inga|inget)\b(?: \w+){0,3} (?:resultat\w*|uppgift\w*|information\w*|svar\w*|detalj\w*|siffror\w*)\b"
+    r"|\bframgår (?:inte|ej)\b|\b(?:kunde|kan) inte (?:hitta|se|bekräfta|få fram|läsa|öppna)\b"
+    r"|\bkommer inte åt\b|\bsvårt att (?:få fram|hitta|se)\b"
+    r"|\b(?:kolla|titta|gå in|besök|håll utkik)\b(?: \w+){0,3} (?:på|in på)\b(?: \w+){0,4} (?:sida|sidan|hemsida\w*|webbplats\w*|app\w*)\b", re.I)
+PROMISED_SEARCH = re.compile(r"\b(?:letar|söker|kollar) (?:jag )?vidare\b", re.I)
+ASKS_WHY = re.compile(
+    r"\bvarför (?:har |hade )?(?:sa|sade|gjorde|läste|berättade|sökte|nämnde|skrev|började|startade|visade|gav|pratade|drog|tog|"
+    r"kom|fick)\b(?: \w+){0,2} ?\bdu\b|\bvarför (?:har|hade) du\b|\bvad (?:gjorde|höll) du\b|\bvar (?:fick|hittade|läste|tog) du\b"
+    r"|\bvar kom\b.{0,40}\bifrån\b|\bhur kom(?:mer)? det sig att du\b", re.I)
+
+
+# The user asks about something public: a match, a cup, the weather. Never about their own refuelling.
+PUBLIC_QUESTION = re.compile(r"\b(?:kolla upp|sök|googla|ta reda på|hur gick|resultat\w*|match\w*|cup\w*|\w+cupen|turnering\w*|vann|final\w*|"
+                             r"väder\w*|nyhet\w*|öppettid\w*)\b", re.I)
+FUEL_WORDS = re.compile(r"\b(?:\w*tank\w*|bensin\w*|diesel\w*|soppa\w*|bränsle\w*|liter\w*|mack\w*|bil\w*|förbruk\w*|mil|kör\w*|fuel\w*|"
+                        r"kost\w*|kron\w*)\b", re.I)
+
+
+def abandoned_search(answer, tools, asked="", follow_up=False):
+    """True when JARVIS gave up after the quick search or without any search, or only said that he keeps looking.
+    follow_up: the user has just asked something more in a call where something was looked up on the web."""
+    called = tools.turn_tools
+    if "leta_vidare" in called or getattr(tools, "searching", None) or getattr(tools, "searched", False):
+        return False  # Heard 2027-01-01: an honest "jag hittar inget" after the long search started it all over again.
+    return bool(PROMISED_SEARCH.search(answer)
+                or GAVE_UP.search(answer) and ("aktuella_fakta" in called or not called and (follow_up or PUBLIC_QUESTION.search(asked))))
+
+
+SAY_LOOKING_PROMPT = ("Internt från JARVIS: sökningen pågår, men användaren har inte hört något. Säg bara 'Jag letar vidare.' "
+                      "Anropa inget verktyg.")
+EXCERPTS_ONLY = ("Det här är korta utdrag. Svara bara om allt användaren bad om står här, med namn, siffror och rätt datum. "
+                 "Saknas något: säg bara 'Jag letar vidare' och anropa leta_vidare med hela frågan.")
+NOT_FUEL = "Frågan gäller inte tankningar, så inget hämtades. Använd aktuella_fakta eller leta_vidare för det användaren frågade om."
+KEEP_LOOKING_PROMPT = ("Internt från JARVIS: du har inte letat färdigt. Anropa leta_vidare nu med hela frågan, med namn, "
+                       "plats och datum utskrivna. Har du redan sagt 'Jag letar vidare', säg inget mer.")
+OWN_STEPS_PROMPT = ("Internt från JARVIS: användaren frågade vad du har gjort eller varför, och du svarade utan att läsa det. "
+                    "Anropa egna_steg nu. Stämmer inte det du sa, rätta dig kort. Är orsaken okänd, säg det.")
+NEWS_NOT_ASKED = ("Användaren har inte bett om nyheter, så inget hämtades. Svara på det användaren sa. Har användaren bett om "
+                  "något annat, gör det. Nämn inte nyheter.")
+
+
+def waits_for_answer(tools):
+    """True while a tool's answer is on its way. A background search does not count: it survives a new connection."""
+    pending, searching = tools.pending, getattr(tools, "searching", None)
+    if isinstance(pending, dict) and isinstance(searching, set):
+        pending = pending.keys() - searching
+    return bool(pending or tools.awaiting_audio)
 
 
 def missing_call_prompt(tool, request):
@@ -834,6 +1000,8 @@ async def forward_gemini(socket, session, tools=None, greeted=False, resumption=
             continued = bool(personal_parts[0] == tools.turn and personal_parts[1] and parts and not audio_sent)
             if parts:
                 personal_parts = (tools.turn, personal_parts[1] + parts if continued else parts)
+                if not continued:
+                    tools.searched = tools.said_looking = False
             tools.personal_conversation.heard(own_words(personal_parts[1] if continued else parts),
                                               question=last_answer, continued=continued)
             # When Live answers directly there may never be a minne_lar call.
@@ -922,6 +1090,10 @@ async def forward_gemini(socket, session, tools=None, greeted=False, resumption=
                     tools.fuel_conversation.interrupt()
                     await tools.cancel()
                     tools.awaiting_audio.clear()
+                    if audio_sent:
+                        await tools.show_sources()
+                    else:
+                        tools.take_sources()  # The answer they belong to was never heard.
                 await socket.send_json({"event": "interrupted"})
             late_words = bool(waiting_control and heard and (heard.text or "").strip())
             if late_words:
@@ -1017,10 +1189,25 @@ async def forward_gemini(socket, session, tools=None, greeted=False, resumption=
                                 await note_refusal(function.name, "källa")
                             await tools.send_result(function, {"status": "väntar_på_användaren"}, "SILENT")
                             continue
-                        shares_data = function.name in {"aktuella_fakta", "hermes_forslag", "forbered_codex",
+                        users_words = " ".join(personal_parts[1])
+                        if (function.name == "aktuella_fakta" and open_news(arguments.get("sökfras")) and users_words.strip()
+                                and not asks_for_news(users_words, last_answer)):
+                            # Seen 2026-12-29: JARVIS read four general news items that nobody had asked for.
+                            trace("tool_blocked", session=tools.trace_id, turn=tools.turn, reason="news_not_asked")
+                            await tools.send_result(function, {"status": "inte_efterfrågat", "fakta": NEWS_NOT_ASKED})
+                            continue
+                        if (function.name == "fuel_statistik" and PUBLIC_QUESTION.search(users_words)
+                                and not FUEL_WORDS.search(users_words)):
+                            # Heard 2027-01-01: "Kan du kolla upp alla resultat från cupen" was looked up in FuelTracker.
+                            fuel_in_batch = any(other.name in FUEL_TOOLS | PERSONAL_TOOLS for other in call.function_calls
+                                                if other.id != function.id)
+                            trace("tool_blocked", session=tools.trace_id, turn=tools.turn, reason="not_about_fuel")
+                            await tools.send_result(function, {"status": "fel_verktyg", "fakta": NOT_FUEL})
+                            continue
+                        shares_data = function.name in {*WEB_TOOLS, "hermes_forslag", "forbered_codex",
                                                         "forbered_agentflode"}
                         private_result = tools.returned_private_data is True and (
-                            function.name == "aktuella_fakta" or tools.fuel_conversation.private is True
+                            function.name in WEB_TOOLS or tools.fuel_conversation.private is True
                             or tools.personal_conversation.private is True
                         )
                         if shares_data and (fuel_in_batch or private_result):
@@ -1206,6 +1393,9 @@ async def forward_gemini(socket, session, tools=None, greeted=False, resumption=
                                       started for started, _ in tools.awaiting_audio.values())) * 1000))
                             tools.awaiting_audio.clear()
                         audio_sent = True
+                        if tools:
+                            tools.speaking = True
+                            tools.unannounced = None
             if not interrupted and getattr(content, "generation_complete", False):
                 await socket.send_json({"event": "generation_complete"})
             status = getattr(content, "interaction_status", None)
@@ -1214,8 +1404,7 @@ async def forward_gemini(socket, session, tools=None, greeted=False, resumption=
                 if tools and (tools.awaiting_audio or tools.foreground_pending) and not audio_sent and not interrupted:
                     event["tool_pending"] = True
                 if resumption:
-                    resumption.safe = not event.get("tool_pending") and not (
-                        tools and (tools.pending or tools.awaiting_audio))
+                    resumption.safe = not event.get("tool_pending") and not (tools and waits_for_answer(tools))
                 if audio_sent or not event.get("tool_pending"):
                     # Gemini Live does not mark input transcription as finished. A user reply without a
                     # tool call ("om vad?" -> "att ringa mamma") is complete when the model's turn ends,
@@ -1240,6 +1429,16 @@ async def forward_gemini(socket, session, tools=None, greeted=False, resumption=
                     if tools and audio_sent and not interrupted and not reminded:
                         missing = promised_tool(tools.delegation and research_confirmed, agent_confirmed,
                                                 answer_text, tools.turn_tools, device_request)
+                        if not missing and abandoned_search(
+                                answer_text, tools, " ".join(personal_parts[1]),
+                                # Seen 2027-01-01: three questions about the same cup were answered "it does not say".
+                                follow_up=personal_parts[0] == tools.turn and tools.has_searched()):
+                            missing = "leta_vidare"
+                            tools.said_looking = bool(PROMISED_SEARCH.search(answer_text))
+                            tools.take_sources()  # Neither giving up nor "Jag letar vidare" is an answer with sources.
+                        elif (not missing and personal_parts[0] == tools.turn and "egna_steg" not in tools.turn_tools
+                                and ASKS_WHY.search(" ".join(personal_parts[1]))):
+                            missing = "egna_steg"
                     reminded = missing is not None
                     if missing != "nexus" and (audio_sent or interrupted or not device_request):
                         confirmed_action = None  # Like agent work, a silent turn keeps the user's request.
@@ -1252,6 +1451,10 @@ async def forward_gemini(socket, session, tools=None, greeted=False, resumption=
                         trace("missing_tool_call", session=tools.trace_id, turn=tools.turn, tool=missing)
                         await session.send_realtime_input(text=missing_call_prompt(
                             missing, DESCRIPTIONS[device_request]))
+                    elif missing in {"leta_vidare", "egna_steg"}:
+                        trace("missing_tool_call", session=tools.trace_id, turn=tools.turn, tool=missing)
+                        await session.send_realtime_input(
+                            text=KEEP_LOOKING_PROMPT if missing == "leta_vidare" else OWN_STEPS_PROMPT)
                     elif missing:
                         # The authority is still only the user's own words, checked again when the call comes.
                         trace("missing_tool_call", session=tools.trace_id, turn=tools.turn, tool=missing)
@@ -1267,6 +1470,8 @@ async def forward_gemini(socket, session, tools=None, greeted=False, resumption=
                     answer_words.clear()
                     last_answer = answer_text or last_answer
                     answer_text = ""
+                if tools and audio_sent and not interrupted:
+                    await tools.show_sources()
                 await socket.send_json(event)
                 if not event.get("tool_pending"):
                     pace.turn_done()
@@ -1277,12 +1482,33 @@ async def forward_gemini(socket, session, tools=None, greeted=False, resumption=
                           receive_s=round(audio_last - audio_first, 2) if audio_first else 0)
                     tools.turn_tools.clear()
                     tools.turn += 1
+                    tools.speaking = False
                 audio_sent = False
                 audio_bytes = 0
                 audio_first = audio_last = None
                 user_transcribed = False
         if not received:
             raise ResumeLive("Gemini Live-anslutningen stängdes.")
+
+
+async def show_search(socket, desk):
+    """Tell the interface what a running search is doing, also one that began before this connection."""
+    changed = asyncio.Event()
+
+    def watch(_):
+        changed.set()
+
+    desk.watchers.add(watch)
+    try:
+        if desk.running:
+            changed.set()
+        while True:
+            await changed.wait()
+            changed.clear()
+            with suppress(Exception):  # A closing socket is noticed by the one that listens to it.
+                await socket.send_json({"event": "search", **desk.status()})
+    finally:
+        desk.watchers.discard(watch)
 
 
 async def exchange(socket, session, router=None, delegation=None, greeted=False, notice_id=None,
@@ -1296,6 +1522,7 @@ async def exchange(socket, session, router=None, delegation=None, greeted=False,
         if resumption:
             tools.trace_id = resumption.trace_id
             tools.seen = resumption.tool_ids
+            tools.steps = resumption.steps
             if resumption.resumed:
                 tools.returned_private_data = True
         trace("live_session_begin", session=tools.trace_id, model=MODEL)
@@ -1306,6 +1533,8 @@ async def exchange(socket, session, router=None, delegation=None, greeted=False,
         tasks.append(asyncio.create_task(tools.watch_audio_delivery()))
     if teller:
         tasks.append(asyncio.create_task(teller.run()))
+    if activity and isinstance(getattr(router, "desk", None), ResearchDesk):
+        tasks.append(asyncio.create_task(show_search(socket, router.desk)))
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
@@ -1316,7 +1545,7 @@ async def exchange(socket, session, router=None, delegation=None, greeted=False,
     except Exception as error:
         if not isinstance(error, WebSocketDisconnect):
             trace("live_exchange_error", **failure_details(error))
-        if resumption and (tools and (tools.pending or tools.awaiting_audio)
+        if resumption and (tools and waits_for_answer(tools)
                            or delegation and delegation.running):
             resumption.safe = False
         if gemini_connection_lost(error):
@@ -1399,7 +1628,8 @@ def public_error(error):
     return "Gemini Live kunde inte ansluta eller anslutningen bröts. Lokalt röstläge finns kvar."
 
 
-PROACTIVE_NOTICES = {"kalender": "en påminnelse", "dagsbrief": "dagens översikt", "nexus": "det senaste från NEXUS"}
+# Only reminders are brought up besides finished work. The morning brief and NEXUS wait until the user asks.
+PROACTIVE_NOTICES = {"kalender": "en påminnelse"}
 
 
 def opening_prompt(context):
@@ -1424,7 +1654,7 @@ def opening_prompt(context):
         "Hälsa först på svenska med en kort, naturlig och varierad muntlig hälsning, högst två korta "
         "meningar, som en personlig assistent som känner användaren. Anpassa den efter tid och veckodag. "
         "Använd ett tillåtet tilltal om det passar. Ställ gärna en naturlig fråga, till exempel om det är bra."
-        f"{style} Använd inga verktyg. Hitta inte på tidigare samtal, åtgärder eller uppdrag."
+        f"{style} Berätta inga nyheter. Använd inga verktyg. Hitta inte på tidigare samtal, åtgärder eller uppdrag."
     )
     if context.get("notice"):
         return (f"JARVIS startar nu samtalet. Tid på dygnet: {period}.{time}{day} "

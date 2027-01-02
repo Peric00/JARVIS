@@ -2,11 +2,12 @@
 // a label is only shown between the proxy's "start" and "end" events for that tool.
 const toolLabels: Record<string, string> = {
   aktuella_fakta: "Söker på webben",
-  hermes_forslag: "Förbereder en Hermes-uppgift",
-  fuel_biluppslag: "Hämtar FuelTracker-data",
-  fuel_statistik: "Hämtar FuelTracker-data",
-  fuel_registrera: "Sparar tankningen i FuelTracker",
-  fuel_aterstall: "Kontrollerar tankningen i FuelTracker",
+  leta_vidare: "Söker på webben",
+  hermes_forslag: "Förbereder Hermes",
+  fuel_biluppslag: "Läser FuelTracker",
+  fuel_statistik: "Läser FuelTracker",
+  fuel_registrera: "Sparar tankningen",
+  fuel_aterstall: "Kontrollerar tankningen",
   kalender_las: "Kollar kalendern",
   kalender_lagg_till: "Uppdaterar kalendern",
   kalender_andra: "Uppdaterar kalendern",
@@ -30,6 +31,9 @@ export function toolLabel(tool: string, control?: boolean): string | null {
   if (tool === "nexus") return control ? "Styr NEXUS" : "Kontrollerar NEXUS";
   return toolLabels[tool] ?? null;
 }
+
+// The searches on the web. Both are shown as Letar; the long one also has steps of its own (see status.ts).
+export const isWebSearch = (tool: string) => tool === "aktuella_fakta" || tool === "leta_vidare";
 
 export function failedTool(status?: string): boolean {
   return status === "fel" || status === "tidsgräns";
